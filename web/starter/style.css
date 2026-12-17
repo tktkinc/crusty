@@ -1,0 +1,70 @@
+* { box-sizing: border-box }
+body {
+  margin: 0; color: #f8f6e9; background-color: #ecebe3;
+  background-image: radial-gradient(#797c6833 .8px, transparent 1px);
+  background-size: 17px 17px;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+main { min-height: 100svh; padding: 22px; display: grid; place-items: center }
+.counter {
+  width: min(100%, 420px); padding: 28px; border-radius: 34px;
+  background: linear-gradient(135deg, #24564a, #123e35 70%);
+  border: 1px solid #143c34;
+  box-shadow: inset 0 2px 1px #ffffff36, inset 0 0 0 5px #ffffff05,
+    0 7px 0 #0a3028, 0 10px 8px #102c2133, 0 30px 50px -18px #26392666;
+}
+.top,.brand,.controls { display:flex; align-items:center }
+.top { justify-content:space-between; margin:0 3px 23px }
+.brand { margin:0; gap:13px; font-size:28px; font-weight:720; letter-spacing:-1.3px }
+.mark {
+  width:24px; height:25px; position:relative; transform:skew(-6deg);
+  background:repeating-linear-gradient(90deg,#ffcb59 0 3px,transparent 3px 7px);
+}
+.mark::after { content:""; position:absolute; top:11px; left:-4px; width:32px;
+  height:3px; border-radius:4px; background:#ffcb59; transform:rotate(-31deg) }
+button { cursor:pointer; border:none; font-family:inherit; color:inherit;
+  font-size:16px; font-weight:600; touch-action:manipulation; transition:filter .12s }
+button:hover:enabled { filter:brightness(1.055) }
+button:focus-visible { outline:3px solid white; outline-offset:6px }
+button:disabled { cursor:default; opacity:.54 }
+.reset { font-size:14px; background:#ffffff0c; padding:8px 15px;
+  border-radius:25px; border:1px solid #ffffff5c }
+.reset:hover:enabled { background:#ffffff20 }
+.digits {
+  background:#0e2822; display:grid; grid-template-columns:repeat(4,1fr);
+  border-radius:16px; padding:9px; gap:5px;
+  box-shadow: inset 0 3px 5px #09120fbe, 0 1px 1px #ffffff55;
+}
+.digit {
+  position:relative; border-radius:8px; display:grid; place-items:center;
+  height:clamp(74px,24vw,108px); color:#1b302a;
+  background:linear-gradient(#deddd1,#fffef4 49%,#f3f2e7 51%,#ecebe0);
+  font-size:clamp(40px,14vw,74px); font-weight:650; font-variant-numeric:tabular-nums;
+  box-shadow:inset 0 -3px 0 #0002,inset 0 1px 4px #0002;
+}
+.digit::after { content:""; position:absolute; top:50%; width:100%; height:1px;
+  background:#0003; box-shadow:0 1px #ffffff60 }
+.controls { margin-top:25px; gap:14px; padding-bottom:6px }
+.controls button {
+  color:#172e26; border-radius:15px; height:66px; min-width:0;
+  box-shadow: inset 0 2px 0 #ffffff65, 0 4px var(--edge), 0 7px 5px #0003;
+}
+.controls button:active:enabled { transform:translateY(3px); box-shadow:0 1px var(--edge) }
+.minus { --edge:#b1b4a4; background:#f4f2e6; font-size:32px; width:27% }
+.plus { --edge:#c78c25; background:#ffcb59; flex:1; font-size:22px; letter-spacing:-.6px }
+@media (max-width:420px) {
+  main { padding:14px }
+  .counter { padding:20px }
+  .controls button { height:56px }
+}
+
+/* Alternate animations to restart the glow even on rapid clicks. */
+.digit.lit-a::before, .digit.lit-b::before {
+  content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+  background:var(--flash,#ffca4c); box-shadow:0 0 15px var(--flash,#ffca4c);
+  opacity:0; animation:flash-a 420ms ease-out;
+}
+.digit.lit-b::before { animation-name:flash-b }
+@keyframes flash-a { from { opacity:.42 } to { opacity:0 } }
+@keyframes flash-b { from { opacity:.42 } to { opacity:0 } }
+@media (prefers-reduced-motion:reduce) { .digit::before { animation:none !important } }

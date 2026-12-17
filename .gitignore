@@ -1,0 +1,7 @@
+target/
+__pycache__/
+*.pyc
+libguest.rlib
+
+.crusty/
+.DS_Store

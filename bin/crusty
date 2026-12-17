@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+exe="$(dirname "$0")/../target/crusty/package/bin/crusty"
+if [ ! -x "$exe" ]; then
+  echo "Build Crusty with ./build.sh first (./build.sh --bootstrap for a new machine)." >&2
+  exit 2
+fi
+exec "$exe" "$@"

@@ -1,0 +1,237 @@
+//! File access is confined to the trusted driver. The parser gets only in-memory sources.
+use crate::{compile, input};
+use std::{
+    env, fs,
+    io::{self, BufRead, Read, Write},
+    path::{Path, PathBuf},
+};
+
+const HELP: &str = "Crusty — Rust 2024 app compiler for aarch64-apple-darwin
+  crusty new DIRECTORY                 Create a JSX project with a pinned SDK
+  crusty watch [DIR] [--addr IP] [--port N]  Start the browser preview
+  crusty check SOURCE                  Check a file, project directory or - for stdin
+  crusty build SOURCE [-o ARCHIVE]     Emit a native Rust archive (libguest.rlib)
+  crusty serve [--extern NAME=PATH]   VFS callbacks, check and native object build
+    --platform-id HEX                  Enable persistent artifacts for this SDK
+  crusty check --project               Check a virtual project over JSON lines
+  crusty check --worker                Recheck framed stdin edits in memory
+  crusty SDK [--check] [--worker]      Low-level stdin driver with explicit SDK
+
+The SDK is resolved relative to this executable. The host links native archives.";
+
+pub fn run() -> Result<(), String> {
+    let mut args = env::args_os().skip(1);
+    let Some(cmd) = args.next() else {
+        return Err(HELP.into());
+    };
+    if cmd == "--version" || cmd == "-V" {
+        println!(
+            "crusty {} (rustc {}, aarch64-apple-darwin)",
+            env!("CARGO_PKG_VERSION"),
+            env!("CFG_VERSION")
+        );
+        return Ok(());
+    }
+    if cmd == "--help" || cmd == "-h" {
+        println!("{HELP}");
+        return Ok(());
+    }
+    if cmd == "new" || cmd == "watch" {
+        use std::os::unix::process::CommandExt;
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let script = exe
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("cannot locate SDK")?
+            .join("web/dev.py");
+        if !script.is_file() {
+            return Err("preview tools missing. Rebuild the SDK with ./build.sh".into());
+        }
+        let err = std::process::Command::new("python3")
+            .args(["-I", "-B", "-u"])
+            .arg(script)
+            .arg(epoch.to_string())
+            .arg(cmd)
+            .args(args)
+            .exec();
+        return Err(format!("cannot launch preview tools with python3: {err}"));
+    }
+    let serve = cmd == "serve";
+    let modern = cmd == "build" || cmd == "check" || serve;
+    let mut libs = std::collections::BTreeMap::new();
+    let mut check = cmd == "check" || serve;
+    let mut platform = None;
+    let mut worker = false;
+    let mut project_mode = serve;
+    let mut source = None;
+    let mut output = None;
+    let sdk = if modern {
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        exe.parent()
+            .and_then(Path::parent)
+            .ok_or("cannot locate SDK")?
+            .to_owned()
+    } else {
+        if cmd.to_string_lossy().starts_with('-') {
+            return Err(HELP.into());
+        }
+        PathBuf::from(cmd)
+    };
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--check") if !modern => check = true,
+            Some("--project") if modern && check && !project_mode => project_mode = true,
+            Some("--platform-id") if serve && platform.is_none() => {
+                let s = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .ok_or("expected SDK ID")?;
+                platform = Some(crate::persist::id(&s)?);
+            }
+            Some("--extern") if modern => {
+                let arg = args
+                    .next()
+                    .and_then(|a| a.into_string().ok())
+                    .ok_or("expected NAME=PATH")?;
+                let (name, path) = arg.split_once('=').ok_or("expected NAME=PATH")?;
+                if name.is_empty()
+                    || name.starts_with(|c: char| c.is_ascii_digit())
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || matches!(
+                        name,
+                        "alloc" | "core" | "ui" | "executor" | "std" | "compiler_builtins"
+                    )
+                {
+                    return Err("invalid or reserved library name".into());
+                }
+                let path = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
+                if !path.is_file()
+                    || !matches!(
+                        path.extension().and_then(|e| e.to_str()),
+                        Some("rmeta" | "rlib")
+                    )
+                    || libs.insert(name.to_owned(), path).is_some()
+                {
+                    return Err("expected unique precompiled Rust library".into());
+                }
+            }
+            Some("--worker") if !modern || check => worker = true,
+            Some("-o") if modern && !check && output.is_none() => {
+                output = Some(PathBuf::from(
+                    args.next().ok_or("expected output path after -o")?,
+                ))
+            }
+            _ if modern
+                && source.is_none()
+                && (arg == "-" || !arg.to_string_lossy().starts_with('-')) =>
+            {
+                source = Some(PathBuf::from(arg))
+            }
+            _ => {
+                return Err(format!(
+                    "unexpected argument {}\n{HELP}",
+                    arg.to_string_lossy()
+                ));
+            }
+        }
+    }
+    if !sdk.join("lib/rustlib/aarch64-apple-darwin/lib").is_dir() {
+        return Err(format!("missing ARM64 SDK at {}", sdk.display()));
+    }
+    let settings = Settings {
+        sdk,
+        libs,
+        check,
+        fast: modern,
+        memory: modern && (worker || project_mode),
+        json: project_mode,
+        output: (modern && !check).then(|| output.unwrap_or_else(|| "libguest.rlib".into())),
+    };
+    if project_mode {
+        if worker || source.is_some() {
+            return Err("project mode accepts only JSON lines on stdin".into());
+        }
+        return crate::service::run(settings, serve, platform).map_err(|e| e.to_string());
+    }
+    if worker {
+        if source.is_some() {
+            return Err("worker reads only framed stdin".into());
+        }
+        return run_worker(&settings).map_err(|e| e.to_string());
+    }
+    if modern && source.is_none() {
+        return Err(HELP.into());
+    }
+    if let Some(dest) = &settings.output
+        && dest.extension().is_some_and(|ext| ext == "rs")
+    {
+        return Err("refusing to write a native archive to a Rust source file".into());
+    }
+    let project = match source {
+        Some(p) if p.is_dir() => {
+            input::directory(&p).map_err(|e| format!("{}: {e}", p.display()))?
+        }
+        Some(p) if p != Path::new("-") => {
+            let src = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if let Some(dest) = &settings.output {
+                if let (Ok(a), Ok(b)) = (p.canonicalize(), dest.canonicalize())
+                    && a == b
+                {
+                    return Err("output would overwrite source".into());
+                }
+            }
+            input::source(src, p.display().to_string())
+        }
+        _ => input::source(
+            io::read_to_string(io::stdin().lock()).map_err(|e| e.to_string())?,
+            "app.rs".into(),
+        ),
+    };
+    let bytes = compile(&settings, project);
+    if !modern {
+        io::stdout()
+            .lock()
+            .write_all(&bytes)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub struct Settings {
+    pub sdk: PathBuf,
+    pub libs: std::collections::BTreeMap<String, PathBuf>,
+    pub check: bool,
+    pub fast: bool,
+    pub memory: bool,
+    pub json: bool,
+    pub output: Option<PathBuf>,
+}
+
+fn run_worker(settings: &Settings) -> io::Result<()> {
+    let mut stream = io::stdin().lock();
+    let mut header = String::new();
+    while stream.read_line(&mut header)? != 0 {
+        let len = header
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| io::Error::other("expected decimal byte count"))?;
+        header.clear();
+        let mut bytes = Vec::new();
+        stream.by_ref().take(len as u64).read_to_end(&mut bytes)?;
+        if bytes.len() != len {
+            return Err(io::Error::other("incomplete source frame"));
+        }
+        let src = String::from_utf8(bytes).map_err(io::Error::other)?;
+        let start = std::time::Instant::now();
+        let module = compile(settings, input::source(src, "app.rs".into()));
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{} {}", start.elapsed().as_micros(), module.len())?;
+        stdout.write_all(&module)?;
+        stdout.flush()?;
+    }
+    Ok(())
+}

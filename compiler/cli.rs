@@ -11,7 +11,9 @@ const HELP: &str = "Crusty — Rust 2024 app compiler for aarch64-apple-darwin
   crusty watch [DIR] [--addr IP] [--port N]  Start the browser preview
   crusty check SOURCE                  Check a file, project directory or - for stdin
   crusty build SOURCE [-o ARCHIVE]     Emit a native Rust archive (libguest.rlib)
-  crusty serve [--extern NAME=PATH]   VFS callbacks, check and native object build
+  crusty serve [--extern NAME=PATH]   Multi-project VFS checks and native builds
+    --build-cache N                   Incremental native builds with 1 to 256 codegen units
+    --jobs 1|2                        Concurrent projects (default 1, tagged replies for 2)
     --platform-id HEX                  Enable persistent artifacts for this SDK
   crusty check --project               Check a virtual project over JSON lines
   crusty check --worker                Recheck framed stdin edits in memory
@@ -65,6 +67,7 @@ pub fn run() -> Result<(), String> {
     let mut libs = std::collections::BTreeMap::new();
     let mut check = cmd == "check" || serve;
     let mut platform = None;
+    let mut jobs = None;
     let mut worker = false;
     let mut project_mode = serve;
     let mut source = None;
@@ -85,6 +88,23 @@ pub fn run() -> Result<(), String> {
         match arg.to_str() {
             Some("--check") if !modern => check = true,
             Some("--project") if modern && check && !project_mode => project_mode = true,
+            Some("--build-cache") if serve => {
+                let units = args
+                    .next()
+                    .and_then(|s| s.to_str()?.parse::<usize>().ok())
+                    .filter(|n| (1..=256).contains(n))
+                    .ok_or("--build-cache expects 1 to 256 units")?;
+                rustc_codegen_cranelift::native_cache::BUILD_UNITS
+                    .set(units)
+                    .map_err(|_| "duplicate --build-cache")?;
+            }
+            Some("--jobs") if serve && jobs.is_none() => {
+                jobs = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("1") => 1,
+                    Some("2") => 2,
+                    _ => return Err("--jobs expects 1 or 2".into()),
+                });
+            }
             Some("--platform-id") if serve && platform.is_none() => {
                 let s = args
                     .next()
@@ -144,6 +164,7 @@ pub fn run() -> Result<(), String> {
     }
     let settings = Settings {
         sdk,
+        concurrent: jobs == Some(2),
         libs,
         check,
         fast: modern,
@@ -201,7 +222,9 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Settings {
+    pub concurrent: bool,
     pub sdk: PathBuf,
     pub libs: std::collections::BTreeMap<String, PathBuf>,
     pub check: bool,

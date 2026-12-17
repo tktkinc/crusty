@@ -12,6 +12,11 @@ use rustc_session::{
 use rustc_span::edition::Edition;
 use std::sync::atomic::AtomicBool;
 static INTERNAL: AtomicBool = AtomicBool::new(false);
+fn build_graph() -> bool {
+    rustc_codegen_cranelift::native_cache::BUILD_UNITS
+        .get()
+        .is_some()
+}
 fn main() {
     let Ok(result) = rustc_span::fatal_error::catch_fatal_errors(cli::run) else {
         std::process::exit(1)
@@ -88,7 +93,10 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
         }
         config.opts.externs = Externs::new(externs);
     }
-    if let Ok(value) = std::env::var("TMIR_THREADS") {
+    if settings.concurrent {
+        config.opts.jobs.frontend = rustc_session::config::JobsMode::Sequential;
+        config.opts.jobs.backend = rustc_session::config::JobsMode::Sequential;
+    } else if let Ok(value) = std::env::var("TMIR_THREADS") {
         let n = value
             .parse::<std::num::NonZeroUsize>()
             .expect("positive TMIR_THREADS");
@@ -106,7 +114,9 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
         config.opts.crate_name = Some("guest".into());
         // Incremental workers must finalize the query cache and linker even
         // in check mode so rustc publishes a complete snapshot.
-        let ram = check && (settings.memory || std::env::var_os("TONIC_MEMORY_CHECK").is_some());
+        let build_graph = object && build_graph();
+        let ram = (check || build_graph)
+            && (settings.memory || std::env::var_os("TONIC_MEMORY_CHECK").is_some());
         let query_only = ram || (check && std::env::var_os("TONIC_QUERY_ONLY").is_some());
         if query_only {
             // Compute the crate hash from HIR without encoding a crate metadata file.
@@ -127,7 +137,14 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
                 },
                 None,
             )]);
-            let units = if object {
+            let units = if build_graph {
+                config.opts.unstable_opts.disable_incr_comp_backend_caching =
+                    std::env::var_os("CRUSTY_NO_CGU_REUSE").is_some();
+                config.opts.cg.lto = rustc_session::config::LtoCli::No;
+                *rustc_codegen_cranelift::native_cache::BUILD_UNITS
+                    .get()
+                    .unwrap()
+            } else if object {
                 1
             } else {
                 std::env::var("TONIC_CGUS")
@@ -173,6 +190,19 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
             });
             if let Some(linker) = linker {
                 linker.link(&compiler.sess, session, backend);
+                if build_graph {
+                    let objects = rustc_incremental::crusty_objects();
+                    assert!(!objects.is_empty());
+                    if objects.len() == 1 {
+                        return objects[0].1.to_vec();
+                    }
+                    let mut bytes = app_key::BUNDLE.to_vec();
+                    for (_, data) in objects {
+                        bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
+                        bytes.extend_from_slice(&data);
+                    }
+                    return bytes;
+                }
                 if object {
                     return rustc_codegen_cranelift::CRUSTY_OBJECT
                         .lock()

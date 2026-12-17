@@ -35,51 +35,78 @@ impl Image {
             .get(name)
             .map(|&offset| self.base.as_ptr().wrapping_add(offset).cast_const().cast())
     }
-    /// Load one Cranelift object. External addresses must remain valid until
-    /// the last guest call completes. Does not run initializers or guest code.
+    /// Load a single object or a bundle of independently cached codegen units.
+    /// External addresses must remain valid until the last guest call completes.
     pub fn load(bytes: &[u8], mut resolve: impl FnMut(&str) -> Option<*const ()>) -> Result<Self> {
-        let object = object::File::parse(bytes)?;
-        if object.format() != object::BinaryFormat::MachO
-            || object.architecture() != object::Architecture::Aarch64
-            || object.kind() != object::ObjectKind::Relocatable
-        {
-            return Err("expected an arm64 Mach-O object".into());
+        let mut objects = Vec::new();
+        if let Some(mut rest) = bytes.strip_prefix(app_key::BUNDLE) {
+            while !rest.is_empty() {
+                if objects.len() >= 256 {
+                    return Err("too many codegen units".into());
+                }
+                let (len, tail) = rest.split_at_checked(8).ok_or("truncated unit size")?;
+                let len = usize::try_from(u64::from_le_bytes(len.try_into()?))?;
+                let (unit, tail) = tail.split_at_checked(len).ok_or("truncated codegen unit")?;
+                objects.push(object::File::parse(unit)?);
+                rest = tail;
+            }
+        } else {
+            objects.push(object::File::parse(bytes)?);
         }
-        let text = object.section_by_name("__text").ok_or("missing text")?;
-        let code = text.data()?;
-        if code.is_empty() || code.len() > 64 << 20 || code.len() % 4 != 0 {
-            return Err("bad text size".into());
+        let mut code_len = 0usize;
+        let mut units = Vec::new();
+        let mut relocations = 0;
+        for object in &objects {
+            if object.format() != object::BinaryFormat::MachO
+                || object.architecture() != object::Architecture::Aarch64
+                || object.kind() != object::ObjectKind::Relocatable
+            {
+                return Err("expected an arm64 Mach-O object".into());
+            }
+            let text = object.section_by_name("__text").ok_or("missing text")?;
+            let code = text.data()?;
+            if code.len() > 64 << 20 || code.len() % 4 != 0 || text.align() > 16384 {
+                return Err("bad text size".into());
+            }
+            let start = code_len.next_multiple_of((text.align() as usize).max(4));
+            code_len = start + code.len();
+            relocations += text.relocations().count();
+            units.push((object, text, start, BTreeMap::new()));
+        }
+        if code_len == 0 || code_len > 64 << 20 {
+            return Err("bad combined text size".into());
         }
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if page <= 0 {
             return Err("unknown page size".into());
         }
         let page = page as usize;
-        let code_size = code.len().next_multiple_of(page);
+        let code_size = code_len.next_multiple_of(page);
         let mut data_end = code_size;
-        let mut constants = BTreeMap::new();
-        for section in object.sections() {
-            if section.name()? == "__const" {
-                if section.align() > page as u64 || section.size() > 64 << 20 {
-                    return Err("unsupported constant data".into());
+        for (object, _, _, constants) in &mut units {
+            for section in object.sections() {
+                if section.name()? == "__const" {
+                    if section.align() > page as u64 || section.size() > 64 << 20 {
+                        return Err("unsupported constant data".into());
+                    }
+                    let start = data_end.next_multiple_of((section.align() as usize).max(1));
+                    let data = section.data()?;
+                    data_end = start + data.len();
+                    constants.insert(section.index().0, (section.address(), start, data));
+                    continue;
                 }
-                let start = data_end.next_multiple_of((section.align() as usize).max(1));
-                let data = section.data()?;
-                data_end = start + data.len();
-                constants.insert(section.index().0, (section.address(), start, data));
-                continue;
-            }
-            if section.size() != 0
-                && !matches!(
-                    section.name()?,
-                    "__text" | "__eh_frame" | "__compact_unwind"
-                )
-            {
-                return Err(format!("unsupported guest section {}", section.name()?).into());
+                if section.size() != 0
+                    && !matches!(
+                        section.name()?,
+                        "__text" | "__eh_frame" | "__compact_unwind"
+                    )
+                {
+                    return Err(format!("unsupported guest section {}", section.name()?).into());
+                }
             }
         }
-        let got_start = data_end.next_multiple_of(8);
-        let size = (got_start + text.relocations().count() * 8).next_multiple_of(page);
+        let mut got_start = data_end.next_multiple_of(8);
+        let size = (got_start + relocations * 8).next_multiple_of(page);
         if size > 256 << 20 {
             return Err("guest image too large".into());
         }
@@ -104,139 +131,169 @@ impl Image {
             exports: BTreeMap::new(),
         };
         let base = addr as usize;
-        let offset = |address: u64| -> Result<usize> {
-            let relative = address
-                .checked_sub(text.address())
-                .ok_or("invalid symbol")? as usize;
-            if relative >= code.len() || !relative.is_multiple_of(4) {
-                return Err("invalid code offset".into());
-            }
-            Ok(relative)
-        };
-        for sym in object
-            .symbols()
-            .filter(|s| s.is_global() && s.section_index() == Some(text.index()))
-        {
-            let name = sym.name()?.strip_prefix('_').unwrap_or(sym.name()?);
-            let name = format!("{:#}", rustc_demangle::demangle(name));
-            if image.exports.insert(name, offset(sym.address())?).is_some() {
-                return Err("duplicate export".into());
+        // Link by raw symbol name. Demangled names are only for host lookup.
+        let mut definitions = BTreeMap::new();
+        for (object, text, start, constants) in &units {
+            for sym in object
+                .symbols()
+                .filter(|s| s.is_global() && !s.is_undefined())
+            {
+                let raw = sym.name()?;
+                let pos = if sym.section_index() == Some(text.index()) {
+                    let pos =
+                        start + code_offset(sym.address(), text.address(), text.data()?.len())?;
+                    let name = raw.strip_prefix('_').unwrap_or(raw);
+                    let name = format!("{:#}", rustc_demangle::demangle(name));
+                    if image.exports.insert(name, pos).is_some() {
+                        return Err("duplicate export".into());
+                    }
+                    pos
+                } else if let Some(&(address, data_start, data)) =
+                    sym.section_index().and_then(|idx| constants.get(&idx.0))
+                {
+                    let within = sym
+                        .address()
+                        .checked_sub(address)
+                        .ok_or("bad data symbol")? as usize;
+                    if within >= data.len() {
+                        return Err("bad data symbol offset".into());
+                    }
+                    data_start + within
+                } else {
+                    continue;
+                };
+                if definitions.insert(raw, pos).is_some() {
+                    return Err("duplicate definition".into());
+                }
             }
         }
         // SAFETY: the mapping is uniquely writable and covers size bytes.
         let memory = unsafe { std::slice::from_raw_parts_mut(image.base.as_ptr(), size) };
-        memory[..code.len()].copy_from_slice(code);
-        for &(_, start, data) in constants.values() {
-            memory[start..start + data.len()].copy_from_slice(data);
-        }
-        // Function pointers in vtables and pointers to constant strings use
-        // the same symbol namespace as the GOT. Resolve each symbol once.
-        let mut resolved = BTreeMap::new();
-        let mut address = |index: object::SymbolIndex| -> Result<usize> {
-            if let Some(&ptr) = resolved.get(&index.0) {
-                return Ok(ptr);
+        for (object, text, start, constants) in units {
+            let code = text.data()?;
+            let offset =
+                |address| code_offset(address, text.address(), code.len()).map(|n| start + n);
+            memory[start..start + code.len()].copy_from_slice(code);
+            for &(_, start, data) in constants.values() {
+                memory[start..start + data.len()].copy_from_slice(data);
             }
-            let sym = object.symbol_by_index(index)?;
-            let ptr = if sym.is_undefined() {
-                let name = sym.name()?.strip_prefix('_').ok_or("invalid import")?;
-                resolve(name)
-                    .filter(|p| !p.is_null())
-                    .ok_or_else(|| format!("unresolved import {name}"))? as usize
-            } else if sym.section_index() == Some(text.index()) {
-                base + offset(sym.address())?
-            } else if let Some(&(address, start, data)) =
-                sym.section_index().and_then(|idx| constants.get(&idx.0))
-            {
-                let within = sym.address().checked_sub(address).ok_or("bad constant")? as usize;
-                if within >= data.len() {
-                    return Err("bad constant offset".into());
+            // Function pointers in vtables and pointers to constant strings use
+            // the same symbol namespace as the GOT. Resolve each symbol once.
+            let mut resolved = BTreeMap::new();
+            let mut address = |index: object::SymbolIndex| -> Result<usize> {
+                if let Some(&ptr) = resolved.get(&index.0) {
+                    return Ok(ptr);
                 }
-                base + start + within
-            } else {
-                return Err("unsupported GOT target".into());
+                let sym = object.symbol_by_index(index)?;
+                let ptr = if sym.is_undefined()
+                    && let Some(&pos) = definitions.get(sym.name()?)
+                {
+                    base + pos
+                } else if sym.is_undefined() {
+                    let name = sym.name()?.strip_prefix('_').ok_or("invalid import")?;
+                    resolve(name)
+                        .filter(|p| !p.is_null())
+                        .ok_or_else(|| format!("unresolved import {name}"))?
+                        as usize
+                } else if sym.section_index() == Some(text.index()) {
+                    base + offset(sym.address())?
+                } else if let Some(&(address, start, data)) =
+                    sym.section_index().and_then(|idx| constants.get(&idx.0))
+                {
+                    let within = sym.address().checked_sub(address).ok_or("bad constant")? as usize;
+                    if within >= data.len() {
+                        return Err("bad constant offset".into());
+                    }
+                    base + start + within
+                } else {
+                    return Err("unsupported GOT target".into());
+                };
+                resolved.insert(index.0, ptr);
+                Ok(ptr)
             };
-            resolved.insert(index.0, ptr);
-            Ok(ptr)
-        };
-        for (&idx, &(_, start, data)) in &constants {
-            let section = object.section_by_index(object::SectionIndex(idx))?;
-            for (at, rel) in section.relocations() {
-                let RelocationFlags::MachO {
-                    r_type: ARM64_RELOC_UNSIGNED,
-                    r_pcrel: false,
-                    r_length: 3,
-                } = rel.flags()
-                else {
-                    return Err("expected 64-bit constant pointer".into());
+            for (&idx, &(_, start, data)) in &constants {
+                let section = object.section_by_index(object::SectionIndex(idx))?;
+                for (at, rel) in section.relocations() {
+                    let RelocationFlags::MachO {
+                        r_type: ARM64_RELOC_UNSIGNED,
+                        r_pcrel: false,
+                        r_length: 3,
+                    } = rel.flags()
+                    else {
+                        return Err("expected 64-bit constant pointer".into());
+                    };
+                    let RelocationTarget::Symbol(index) = rel.target() else {
+                        return Err("expected constant symbol".into());
+                    };
+                    let at = at as usize;
+                    let end = at.checked_add(8).ok_or("constant relocation overflow")?;
+                    let field = data
+                        .get(at..end)
+                        .ok_or("constant relocation outside section")?;
+                    let addend = if rel.has_implicit_addend() {
+                        i64::from_le_bytes(field.try_into()?)
+                    } else {
+                        rel.addend()
+                    };
+                    let ptr = address(index)?
+                        .checked_add_signed(addend as isize)
+                        .ok_or("constant pointer overflow")?;
+                    memory[start + at..start + end].copy_from_slice(&ptr.to_le_bytes());
+                }
+            }
+            let mut got = BTreeMap::new();
+            for (at, rel) in text.relocations() {
+                let at = at as usize;
+                if !at.is_multiple_of(4) || at > code.len() - 4 || rel.addend() != 0 {
+                    return Err("bad relocation offset or addend".into());
+                }
+                let RelocationFlags::MachO { r_type, .. } = rel.flags() else {
+                    return Err("invalid relocation".into());
                 };
                 let RelocationTarget::Symbol(index) = rel.target() else {
-                    return Err("expected constant symbol".into());
+                    return Err("expected symbol".into());
                 };
-                let at = at as usize;
-                let end = at.checked_add(8).ok_or("constant relocation overflow")?;
-                let field = data
-                    .get(at..end)
-                    .ok_or("constant relocation outside section")?;
-                let addend = if rel.has_implicit_addend() {
-                    i64::from_le_bytes(field.try_into()?)
-                } else {
-                    rel.addend()
-                };
-                let ptr = address(index)?
-                    .checked_add_signed(addend as isize)
-                    .ok_or("constant pointer overflow")?;
-                memory[start + at..start + end].copy_from_slice(&ptr.to_le_bytes());
-            }
-        }
-        let mut got = BTreeMap::new();
-        for (at, rel) in text.relocations() {
-            let at = at as usize;
-            if !at.is_multiple_of(4) || at > code.len() - 4 || rel.addend() != 0 {
-                return Err("bad relocation offset or addend".into());
-            }
-            let RelocationFlags::MachO { r_type, .. } = rel.flags() else {
-                return Err("invalid relocation".into());
-            };
-            let RelocationTarget::Symbol(index) = rel.target() else {
-                return Err("expected symbol".into());
-            };
-            let sym = object.symbol_by_index(index)?;
-            let pc = base + at;
-            let op = u32::from_le_bytes(memory[at..at + 4].try_into()?);
-            let patched = match r_type {
-                ARM64_RELOC_BRANCH26
-                    if op & 0x7fff_ffff == 0x1400_0000
-                        && sym.section_index() == Some(text.index()) =>
-                {
-                    // The 64 MiB code limit keeps all local targets in branch range.
-                    let delta = offset(sym.address())? as i64 - at as i64;
-                    op | (((delta >> 2) as u32) & 0x03ff_ffff)
-                }
-                ARM64_RELOC_GOT_LOAD_PAGE21 | ARM64_RELOC_GOT_LOAD_PAGEOFF12 => {
-                    let next = got_start + 8 * got.len();
-                    let slot = match got.entry(index.0) {
-                        std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            let ptr = address(index)?;
-                            memory[next..next + 8].copy_from_slice(&ptr.to_le_bytes());
-                            *entry.insert(base + next)
-                        }
-                    };
-                    // AArch64 ADRP always addresses 4 KiB pages, independent
-                    // of the operating system's mapping granularity.
-                    if r_type == ARM64_RELOC_GOT_LOAD_PAGE21 && op & !31 == 0x9000_0000 {
-                        let pages = (slot >> 12) - (pc >> 12);
-                        op | ((pages as u32 & 3) << 29) | ((pages as u32 >> 2) << 5)
-                    } else if r_type == ARM64_RELOC_GOT_LOAD_PAGEOFF12 && op & !1023 == 0xf940_0000
+                let sym = object.symbol_by_index(index)?;
+                let at = start + at;
+                let pc = base + at;
+                let op = u32::from_le_bytes(memory[at..at + 4].try_into()?);
+                let patched = match r_type {
+                    ARM64_RELOC_BRANCH26
+                        if op & 0x7fff_ffff == 0x1400_0000
+                            && sym.section_index() == Some(text.index()) =>
                     {
-                        op | ((((slot & 4095) / 8) as u32) << 10)
-                    } else {
-                        return Err("unsupported GOT instruction".into());
+                        // The 64 MiB code limit keeps all local targets in branch range.
+                        let delta = offset(sym.address())? as i64 - at as i64;
+                        op | (((delta >> 2) as u32) & 0x03ff_ffff)
                     }
-                }
-                _ => return Err(format!("unsupported ARM64 relocation {r_type}").into()),
-            };
-            memory[at..at + 4].copy_from_slice(&patched.to_le_bytes());
+                    ARM64_RELOC_GOT_LOAD_PAGE21 | ARM64_RELOC_GOT_LOAD_PAGEOFF12 => {
+                        let next = got_start + 8 * got.len();
+                        let slot = match got.entry(index.0) {
+                            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                            std::collections::btree_map::Entry::Vacant(entry) => {
+                                let ptr = address(index)?;
+                                memory[next..next + 8].copy_from_slice(&ptr.to_le_bytes());
+                                *entry.insert(base + next)
+                            }
+                        };
+                        // AArch64 ADRP always addresses 4 KiB pages, independent
+                        // of the operating system's mapping granularity.
+                        if r_type == ARM64_RELOC_GOT_LOAD_PAGE21 && op & !31 == 0x9000_0000 {
+                            let pages = (slot >> 12) - (pc >> 12);
+                            op | ((pages as u32 & 3) << 29) | ((pages as u32 >> 2) << 5)
+                        } else if r_type == ARM64_RELOC_GOT_LOAD_PAGEOFF12
+                            && op & !1023 == 0xf940_0000
+                        {
+                            op | ((((slot & 4095) / 8) as u32) << 10)
+                        } else {
+                            return Err("unsupported GOT instruction".into());
+                        }
+                    }
+                    _ => return Err(format!("unsupported ARM64 relocation {r_type}").into()),
+                };
+                memory[at..at + 4].copy_from_slice(&patched.to_le_bytes());
+            }
+            got_start += 8 * got.len();
         }
         // SAFETY: pages are aligned. Revoke write access before publication,
         // keep import slots non-executable, and synchronize the instruction cache.
@@ -246,8 +303,16 @@ impl Image {
             {
                 return Err(std::io::Error::last_os_error().into());
             }
-            sys_icache_invalidate(addr, code.len());
+            sys_icache_invalidate(addr, code_len);
         }
         Ok(image)
     }
+}
+
+fn code_offset(address: u64, origin: u64, len: usize) -> Result<usize> {
+    let relative = address.checked_sub(origin).ok_or("invalid symbol")? as usize;
+    if relative >= len || !relative.is_multiple_of(4) {
+        return Err("invalid code offset".into());
+    }
+    Ok(relative)
 }

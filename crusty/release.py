@@ -5,6 +5,8 @@ import subprocess as sp
 import tarfile
 import tempfile
 
+from concurrent_test import check_concurrent
+from multi_project_test import check_projects
 from project_test import check_project
 from verify import native, out, rel, rust, triple
 
@@ -37,6 +39,9 @@ def smoke(tmp):
     sp.run([exe, "new", starter], check=True)
     run("check", starter)
     check_project(exe)
+    check_projects(exe)
+    check_concurrent(exe)
+    check_concurrent(exe, cached=True)
     for file in ["ui/fixtures/counter.rs", "cases/stream_ui.rs"]:
         run("check", Path(file).resolve())
     app = tmp / "project"

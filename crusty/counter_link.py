@@ -11,7 +11,7 @@ from serve_test import loader_flags, toolchain
 from verify import native, out, rel, rust
 
 
-def runtime(work, web=False):
+def runtime(work, web=False, extra_imports=()):
     # All tooling here runs at SDK build time. Include UI once in a static
     # library shared by the two variants, independent of the app's imports.
     archive = work / "libruntime.a"
@@ -25,7 +25,7 @@ def runtime(work, web=False):
            "--extern", f"ui={out}/package/{rel}/libui.rmeta",
            "-Aunused", "-o", archive, "-"], input=source, check=True)
     symbols = sp.check_output(["nm", "-gU", archive], text=True, stderr=sp.DEVNULL)
-    names = {"memcpy", "memset", "memmove", "memcmp"}
+    names = {"memcpy", "memset", "memmove", "memcmp", *extra_imports}
     for line in symbols.splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[2].startswith("__R") and "." not in parts[2]:

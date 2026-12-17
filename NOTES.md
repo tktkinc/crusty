@@ -97,6 +97,23 @@ An earlier experiment on the [Planes workload](planes-svg/lib.rs) moved reusable
 
 The historical comparison covers app compilation and simulated replay separately. It excludes the one-time library build and does not measure wall time to an actual first frame.
 
+### Incremental Planes builds on Apple Silicon
+
+Run `python3 crusty/build_cache_bench.py --paired`. Each mode has a resident process. The host rotates their execution order and sends one edit at a time. Results are median wall milliseconds over eight changes to the home latitude, excluding startup, the first build and execution. Both runs use the same hardware and settings. The VFS host holds the artifacts in memory.
+
+| Full app | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Existing Cranelift function cache | 475 | 377 |
+| Also reuse rustc queries, one codegen unit | 193 | 197 |
+| Reuse queries and unchanged codegen units, 16 units | 107 | 104 |
+| Also write the checkpoint and native bundle on every edit | 119 | 110 |
+
+The baseline evaluated 1,282 instance dependency queries per edit. The incremental build evaluated two and reused 15 of 16 units. In a separate interleaved comparison, turning off unit reuse while retaining the query graph and 16 units took 265–289 ms. With reuse the same group took 101–110 ms. Using 32 units took 95–114 ms. Moving the tree and keyed diff into an LLVM-built library took 84–104 ms with 16 units, excluding the library build.
+
+The separate `python3 crusty/build_cache_bench.py` sweep produced a 7.54 MiB checkpoint and a 1,111 KiB native bundle for Planes. A fresh process restored and rebuilt unchanged input in 81 ms and restored with one new edit in 120 ms, measured from the first request. A single-unit default object was 944 KiB. The first build still needs to populate the cache. Different edits invalidate different amounts of code, and the units vary in size.
+
+The [loader and cache test](crusty/build_cache_test.py) compares outputs with both native reuse layers disabled, preserving the same rustc graph configuration. It runs a counter and a Planes loading screen with the in-process loader. The [full replay test](crusty/build_cache_replay.py) links the generated units into the typed test host and compares the full and prebuilt-widget variants to LLVM.
+
 ## Native counter linking
 
 Run `python3 crusty/counter_link.py` after building Crusty on Apple Silicon macOS. The [benchmark](crusty/counter_link.py) builds one LLVM runtime archive for both paths. A prebuilt host exposes its Rust symbols plus three memory primitives through a generated lookup table. The [loader](loader/src/lib.rs) patches the guest's branches, import slots and constant pointers, including method tables. It makes the code executable and the data read-only before returning the entry address. The host releases each image after the counter unmounts.
@@ -115,3 +132,29 @@ Medians over 15 edits after one warm-up on a local Apple Silicon Mac follow. Bui
 Writing the object and linking took 17.97 ms. Binding it inside the resident host took 0.089 ms, included in the 0.17 ms above. Build-to-result times combine the measured stages per edit before taking the median. They exclude SDK preparation, benchmark setup and compilation service response transport. The large delay launching a newly linked file was specific to this test environment. Treat it separately from link time. No real display was involved.
 
 The per-edit object was 89,464 bytes and the linked executable was 130,696 bytes. The prebuilt host and loader took 600,568 and 368,560 bytes respectively, shared across edits. The benchmark assumes a trusted matching SDK and known entry signature. It does not provide runtime isolation or support unloading code with outstanding callbacks.
+
+## Pixel 10a live edits
+
+A follow-up experiment on the Android 16 Pixel 10a used the Tally workload and the same first UI flush endpoint as the standalone comparison. Every mode ran 12 edits in each of two passes, once in forward order and once in reverse. The table gives medians over 24 edits per mode, excluding initial builds. Every edit changed the initial count and produced 42 operations with the expected digits. The resident host replaced its ARM64 object after the previous invocation exited and remounted the app.
+
+| Configuration | Edit to first flush |
+| --- | ---: |
+| Separate check and build, new host | 444.2 ms |
+| Direct build, new host | 341.4 ms |
+| Direct build, resident host | 311.3 ms |
+| Resident host and Cranelift function cache | 252.5 ms |
+| Resident host and rustc incremental graph | 300.8 ms |
+| Resident host and both caches | 262.4 ms |
+| Resident host and reduced optimization | 304.0 ms |
+| Resident host, reduced optimization and function cache | 275.8 ms |
+| Resident host and precompiled counter component | 51.7 ms |
+
+The Cranelift cache reused 115 of 116 functions per edit. The resulting objects matched uncached builds byte for byte with the same settings. The compiler still lowered the entire app to Cranelift IR. The rustc graph loaded on all measured graph-enabled edits. The graph alone had a smaller benefit and combining it with the function cache cost time on this fixture.
+
+The split experiment moved the entire counter implementation into an LLVM-built library. Only the small Rust caller that supplies its initial count changed. An edit inside the counter would require rebuilding that library. The split and resident host are Android benchmark prototypes. The project compiler uses the function cache in its resident service and watch uses direct builds. Watch still starts a fresh native host.
+
+## Native L4Re port considerations
+
+Assume the host supplies a VFS. Start with the pinned tkfiasco Rust static library path for ARM64. The compiler needs Rust std and the app uses core and alloc. Build matching SDK metadata and runtime libraries for the guest ABI. Expose a resident compiler entry point with host callbacks for app sources, SDK metadata, diagnostics, cache and native objects. Source requests already use the service protocol. The command line driver and rustc metadata reader still use host paths and file mappings.
+
+The compiler's default thread stack is 17 MiB. The L4Re Rust std adapter at tkfiasco revision `2f985b9` caps pthread stacks just below 2 MiB. Test a compiler entry with an explicitly provisioned stack, including any compiler-created workers, and verify thread-local state, synchronization, allocation and unwinding across a failed check followed by repair. Then test a native build and first UI flush. The host must supply a compatible loader for the ARM64 object and the matching precompiled runtime. Android's benchmark loader only covers Tally's relocations. No native L4Re run has been verified.

@@ -102,10 +102,15 @@ def exercise(exe, metadata, host, cwd):
         checked, _, _ = request(reset=True)
         emitted, reads, counter_obj = request("build")
         assert not reads and counter_obj.startswith(bytes.fromhex("cffaedfe"))
+        files["app.rs"] = counter.replace("initial={1}", "initial={42}")
+        edited, _, new_obj = request("build", ["app.rs"])
+        assert new_obj != counter_obj and edited["native_cache"]["hits"] > 0
+        assert edited["native_cache"]["misses"] > 0
         files["app.rs"] = counter.replace("initial={1}", 'initial={"bad"}')
         request("build", ["app.rs"], ok=False)
         files["app.rs"] = counter
-        request(invalidate=["app.rs"])
+        restored, _, restored_obj = request("build", ["app.rs"])
+        assert restored_obj == counter_obj and restored["native_cache"]["hits"] > 0
         print(f"JSX counter check {checked['elapsed_us']} us, object {len(counter_obj)} bytes "
               f"in {emitted['elapsed_us']} us (compile only).")
         service.stdin.close()

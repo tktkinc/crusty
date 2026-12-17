@@ -9,7 +9,7 @@ Run `bin/crusty new demo`, then `cd demo` and `./crusty watch`. The Apple Silico
 
 The [typed HTML components](lib.rs) support text, classes, disabled buttons and clicks. The native host runs the Rust UI and sends batches of node creation, placement, replacement, attribute changes, text and removal over server-sent events. The [client](client.js) posts node IDs for clicks. New tabs and reconnects get the current tree. Returning to a background tab also refreshes the preview.
 
-A successful Rust edit remounts the app and resets its state. A failed edit shows diagnostics and keeps the previous app running. CSS changes preserve state. Watch caches the native object and compiler checkpoint under `.crusty`. A matching source and platform can reuse the native object at startup.
+A successful Rust edit remounts the app and resets its state. A failed edit shows diagnostics and keeps the previous app running. CSS changes preserve state. Watch builds directly on edits and reports function cache hits. It saves the native object under `.crusty` after mounting and refreshes the compiler checkpoint with a separate check after 750 ms of idle time. A matching source and platform can reuse the native object at startup.
 
 The terminal shows local time to the millisecond and summarizes each Rust edit on one line, for example `app.rs:53  998 → 1234`. For larger edits it shows the first changed line, the span and the number of additional files. Startup totals start at CLI entry. Edit totals start when polling detects a change. Browser confirmation uses two animation frame callbacks and a return request, so it includes transport time. When a browser connects after startup, its frame timer starts at connection.
 

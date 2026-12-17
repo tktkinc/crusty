@@ -40,6 +40,8 @@ We ran both toolchains on a Pixel 10a with Android 16 using experimental Android
 
 Each run starts a new runtime process. On a cached launch, Crusty loads a native ARM64 object. V8 loads the emitted JavaScript, React and Tonic's reconciler without an app snapshot. The cached launch isolates runtime startup and execution from TypeScript and Rust compilation.
 
+In a [follow-up on the same Pixel](NOTES.md#pixel-10a-live-edits), keeping the native host alive and caching compiled functions brought Crusty to **252.5 ms** per edit, about **8% slower** than the 233.8 ms TypeScript + V8 result above. The follow-up used 24 edits and changed the host lifecycle. It predates the incremental native builds measured below.
+
 #### Type checking without building or running the app
 
 | Pixel 10a · median per compiler | Crusty | Tonic's Go TypeScript compiler |
@@ -48,6 +50,21 @@ Each run starts a new runtime process. On a cached launch, Crusty loads a native
 | Valid edit with resident compiler (80 edits) | 97.3 ms | 124.2 ms |
 | Reject an invalid prop (20 edits) | 108.6 ms | 124.8 ms |
 | Check the repair (20 edits) | 100.0 ms | 117.6 ms |
+
+### Incremental native builds on Apple Silicon
+
+Crusty rebuilt the [Planes app](planes-svg/lib.rs) **3.6–4.4× faster** after a small edit by reusing rustc analysis and unchanged native code. Changing the home latitude let Crusty reuse 15 of 16 codegen units. Rustc recomputed just two queries about the dependencies of concrete generic functions, down from 1,282.
+
+| Warm Planes build | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Cranelift function cache only | 475 ms | 377 ms |
+| Also reuse rustc analysis with one codegen unit | 193 ms | 197 ms |
+| Reuse unchanged units with `--build-cache 16` | **107 ms** | **104 ms** |
+| Also save the checkpoint and native bundle through the VFS | 119 ms | 110 ms |
+
+Each column shows median wall time for eight edits per mode on macOS. These [build measurements](NOTES.md#incremental-planes-builds-on-apple-silicon) end before app execution. We haven't measured TypeScript + V8 on the same Planes edit. The Android table measures a different app through its first UI flush.
+
+The Planes checkpoint occupied **7.54 MiB** and the native bundle **1.09 MiB**. In a separate run, a fresh compiler restored the checkpoint and built a new edit in **120 ms**. The first build still compiles the whole app, and larger changes can invalidate more code.
 
 ### Compiler size
 
@@ -58,8 +75,8 @@ Our size goal is **roughly the footprint of V8 and the TypeScript compiler combi
 | Minimal V8 host built from Tonic's V8 library | 38.92 MiB |
 | Tonic's Go-based TypeScript compiler | 14.87 MiB |
 | **V8 + TypeScript** | **53.80 MiB** |
-| Crusty compiler executable | 60.41 MiB |
-| **Crusty with bundled SDK metadata** | **73.18 MiB** |
+| Crusty compiler executable | 60.68 MiB |
+| **Crusty with bundled SDK metadata** | **73.45 MiB** |
 
 The [measurements](NOTES.md#size-and-error-recovery) exclude platform libraries and app code. Keeping Crusty warm through type errors costs space. On the counter, the median check after fixing an error fell from 47.4 to 5.8 ms.
 
@@ -80,4 +97,14 @@ To try it on another device, run `./watch-tailscale.sh` from the repository root
 
 The [preview server](web/README.md) has no login. Anyone who can reach its port can see diagnostics and interact with the same app.
 
-The [compiler service](compiler/README.md#on-demand-project-service) requests source files on demand. The demo builds and runs a small app against a precompiled runtime. The [native counter benchmark](NOTES.md#native-counter-linking) also runs the JSX example. The loader supports a subset of ARM64 objects.
+## Embed the compiler
+
+One [compiler service](compiler/README.md#on-demand-project-service) can keep multiple projects warm against one SDK. The host supplies source files on demand and stores artifacts through a virtual filesystem (VFS).
+
+```sh
+bin/crusty serve --jobs 2 --build-cache 16 --platform-id "$PLATFORM_ID"
+```
+
+Set `PLATFORM_ID` to a 64-digit hex fingerprint of the compiler, target, SDK and runtime ABI. [Two concurrent projects](compiler/README.md#two-concurrent-projects) share immutable library metadata and keep separate diagnostics and caches. The 16 codegen units set how finely the compiler can reuse native code. Each build still uses sequential frontend and backend settings.
+
+With [incremental builds](compiler/README.md#incremental-native-builds) enabled, send `persist: true` and the source ID on a build to save the project's checkpoint and runnable bundle. The [ARM64 loader](loader/src/lib.rs) can load that bundle without starting the compiler. The [native counter benchmark](NOTES.md#native-counter-linking) demonstrates loading app code against a precompiled runtime.

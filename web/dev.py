@@ -196,8 +196,12 @@ class Compiler:
                 if not msg["ok"]:
                     raise ValueError(f"{phase} failed in {msg['elapsed_us']/1000:.1f} ms\n"
                                      + (diagnostics or msg.get("error", "unknown error")))
-                log(f"{phase} OK  {msg['elapsed_us']/1000:.1f} ms" +
-                    (f"  ·  {len(record)-80:,} bytes" if record else ""))
+                detail = f"  ·  {len(record)-80:,} bytes" if record else ""
+                cache = msg.get("native_cache")
+                if cache:
+                    total = cache["hits"] + cache["misses"]
+                    detail += f"  ·  {cache['hits']}/{total} function cache hits"
+                log(f"{phase} OK  {msg['elapsed_us']/1000:.1f} ms" + detail)
                 if diagnostics and not (op == "check" and persist):
                     print(diagnostics)
                 return record
@@ -445,6 +449,7 @@ def watch(project, addr, port):
     seen = css = None
     files = {}
     first = True
+    checkpoint = None
     try:
         while True:
             try:
@@ -458,6 +463,7 @@ def watch(project, addr, port):
                 paths = sources(root)
                 sig = signature(paths)
                 if seen != sig:
+                    checkpoint = None
                     started = START if first else time.monotonic()
                     if not first:
                         time.sleep(.015)
@@ -478,16 +484,18 @@ def watch(project, addr, port):
                     else:
                         if compiler is None:
                             compiler=Compiler(root)
-                        if not first:
-                            compiler.request("check",files,source,True)
+                        # A build already type-checks. Leave the standalone
+                        # check for an idle moment to refresh the checkpoint.
                         record=compiler.request("build",files,source,True)
                         preview.mount(record,started)
                         save(root,NATIVE,record)
-                    if first or hit:
-                        if compiler is None:
-                            compiler=Compiler(root)
-                        compiler.request("check",files,source,True)
+                    checkpoint = time.monotonic() + 0.75
                     first=False
+                elif checkpoint is not None and time.monotonic() >= checkpoint:
+                    checkpoint = None
+                    if compiler is None:
+                        compiler = Compiler(root)
+                    compiler.request("check", files, source, True)
             except (OSError, RuntimeError, ValueError) as exc:
                 first=False
                 preview.fail(str(exc))

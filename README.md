@@ -26,24 +26,19 @@ component! {
 
 ## Early results
 
-### Android · Pixel 10a
+### Crusty vs standalone V8 on Android
 
-On the [Tally counter](web/starter/app.rs), a cached Crusty app delivered its first UI batch in **35 ms**, compared with **122 ms** for JavaScript on V8. With an existing WebView displaying the app, cached launches were much closer. TypeScript showed live edits sooner in both setups.
+On the [Tally counter](web/starter/app.rs), Crusty delivered the first UI batch in **34.8 ms** on a cached launch, compared with **122.5 ms** for V8. Crusty also finished a fresh build and launch sooner. TypeScript + V8 was faster after a live edit.
 
-All compilation and execution ran on a Pixel 10a with Android 16 using experimental Android builds. Times are medians of 10 fresh launches, 10 cached relaunches and 80 live edits per implementation in each setup.
+We ran both toolchains on a Pixel 10a with Android 16 using experimental Android builds. Each measurement starts with the request and ends when the host flushes the first 42 UI operations as JSON to a pipe. Layout and painting are outside the measurement.
 
-| Setup and measurement | Crusty | TypeScript + V8 |
+| Time to first UI flush · median | Crusty | TypeScript + V8 |
 | --- | ---: | ---: |
-| First UI flush · fresh build | 444.6 ms | 845.9 ms |
-| First UI flush · cached relaunch | 34.8 ms | 122.5 ms |
-| First UI flush · live edit | 444.9 ms | 233.8 ms |
-| WebView frame · fresh build | 517.7 ms | 840.9 ms |
-| WebView frame · cached relaunch | 147.5 ms | 139.5 ms |
-| WebView frame · live edit | 496.5 ms | 188.1 ms |
+| Fresh build and launch (10 runs) | 444.6 ms | 845.9 ms |
+| Cached relaunch (10 runs) | 34.8 ms | 122.5 ms |
+| Live edit with a resident compiler (80 edits) | 444.9 ms | 233.8 ms |
 
-**First UI flush** measures from the request until the host writes the first batch of UI operations to a pipe. Each run starts a new host. Crusty loads a native ARM64 object. Standalone V8 loads React and Tonic's reconciler from JavaScript, without an app snapshot. Both emit JSON and stop before layout or painting. Cached relaunches reuse compiled artifacts. Neither resumes a suspended process.
-
-**WebView frame** measures from navigation or an edit request through two animation frame callbacks after the DOM update. An existing WebView applies Crusty's operations using JavaScript or runs React DOM directly. The server is already running. These are separate experiments with different runtime startup costs, so subtracting their times won't isolate rendering cost.
+Each run starts a new runtime process. On a cached launch, Crusty loads a native ARM64 object. V8 loads the emitted JavaScript, React and Tonic's reconciler without an app snapshot. The cached launch isolates runtime startup and execution from TypeScript and Rust compilation.
 
 #### Type checking without building or running the app
 
@@ -53,36 +48,6 @@ All compilation and execution ran on a Pixel 10a with Android 16 using experimen
 | Valid edit with resident compiler (80 edits) | 97.3 ms | 124.2 ms |
 | Reject an invalid prop (20 edits) | 108.6 ms | 124.8 ms |
 | Check the repair (20 edits) | 100.0 ms | 117.6 ms |
-
-### Apple Silicon macOS · browser preview
-
-On the [Tally counter](web/starter/app.rs), Crusty reached the first frame **34 ms sooner** on a fresh build. TypeScript + V8 showed live edits **15 ms sooner**. Cached launches were within 5 ms.
-
-We compared Crusty's [browser preview](web/README.md) with an equivalent React DOM app using Tonic's Go-based TypeScript compiler and Chromium's V8. Both versions type-checked the app and used the same CSS, 60 ms file polling interval and 15 ms debounce.
-
-| Launch · median of 10 runs per version | Crusty | TypeScript + V8 |
-| --- | ---: | ---: |
-| Fresh compilation | 62.9 ms | 104.9 ms |
-| Launch → DOM populated | 122.6 ms | 157.0 ms |
-| Launch → first frame | 153.3 ms | 187.1 ms |
-| Cached launch → first frame | 97.2 ms | 101.4 ms |
-
-| Live edits · median of 80 saves per version unless marked | Crusty | TypeScript + V8 |
-| --- | ---: | ---: |
-| Type check | 6.8 ms | 7.7 ms |
-| Native code generation or JavaScript emit | 27.5 ms | 10.3 ms |
-| Total compiler work | 34.6 ms | 17.9 ms |
-| Save → DOM updated | 91.7 ms | 77.2 ms |
-| Save → browser frame | 101.1 ms | 85.8 ms |
-| Save → browser frame, 95th percentile | 136.7 ms | 124.5 ms |
-
-Launch timing starts when the watcher starts. Each live edit changes the initial count with the compiler already running. We estimated frame time with two animation frame callbacks after the DOM update.
-
-These Apple Silicon macOS runs used a warm filesystem and an open browser. Fresh builds cleared the app cache. The first Crusty pilot launch took 639 ms including process startup. The tables exclude that pilot, Tonic's native renderer and IPC.
-
-### Runtime performance
-
-In a [simulated Planes workload](NOTES.md#planes-comparison), moving widget code into an LLVM-built library cut warm app compilation from **351 to 227 ms** and replay CPU time from **58 to 35 ms**. Compiling everything with LLVM ran the replay in 20 ms.
 
 ### Compiler size
 

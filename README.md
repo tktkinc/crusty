@@ -28,21 +28,34 @@ component! {
 
 ### Crusty vs standalone V8 on Android
 
-On the [Tally counter](web/starter/app.rs), Crusty delivered the first UI batch in **34.8 ms** on a cached launch, compared with **122.5 ms** for V8. Crusty also finished a fresh build and launch sooner. TypeScript + V8 was faster after a live edit.
+On the [Tally counter](web/starter/app.rs), Crusty reached the first UI flush sooner on both fresh and cached launches. **Live edits were about even** at 234.9 ms for Crusty and 240.2 ms for TypeScript + V8. The middle 50% of edit times overlapped (229–243 ms and 227–251 ms, respectively).
 
-We ran both toolchains on a Pixel 10a with Android 16 using experimental Android builds. Each measurement starts with the request and ends when the host flushes the first 42 UI operations as JSON to a pipe. Layout and painting are outside the measurement.
+We reran both toolchains on a Pixel 10a with Android 16 using experimental Android builds. Each measurement starts with the request and ends when the host flushes the first 42 UI operations as JSON to a pipe. Layout and painting are outside the measurement.
 
 | Time to first UI flush · median | Crusty | TypeScript + V8 |
 | --- | ---: | ---: |
-| Fresh build and launch (10 runs) | 444.6 ms | 845.9 ms |
-| Cached relaunch (10 runs) | 34.8 ms | 122.5 ms |
-| Live edit with a resident compiler (80 edits) | 444.9 ms | 233.8 ms |
+| Fresh build and launch (10 runs) | 494.7 ms | 886.7 ms |
+| Cached relaunch (10 runs) | 38.0 ms | 123.9 ms |
+| Live edit with a resident compiler (80 edits) | 234.9 ms | 240.2 ms |
 
-Each run starts a new runtime process. On a cached launch, Crusty loads a native ARM64 object. V8 loads the emitted JavaScript, React and Tonic's reconciler without an app snapshot. The cached launch isolates runtime startup and execution from TypeScript and Rust compilation.
+Each run starts a new runtime process. Cached launches skip the Rust and TypeScript compilers. Crusty loads a native ARM64 bundle. V8 loads emitted JavaScript, React and Tonic's reconciler without an app snapshot. For live edits, Crusty used `--build-cache 16` and kept its incremental state in memory.
 
-In a [follow-up on the same Pixel](NOTES.md#pixel-10a-live-edits), keeping the native host alive and caching compiled functions brought Crusty to **252.5 ms** per edit, about **8% slower** than the 233.8 ms TypeScript + V8 result above. The follow-up used 24 edits and changed the host lifecycle. It predates the incremental native builds measured below.
+#### Keeping the Crusty runtime alive
+
+In a separate Crusty-only test, the host stayed alive and remounted Tally after each edit. Rustc split Tally into six codegen units and reused five on every edit.
+
+| Crusty configuration | Median edit to first UI flush (24 edits each) |
+| --- | ---: |
+| Compiled function cache only | 257.5 ms |
+| Add incremental rustc analysis, one codegen unit | 258.1 ms |
+| Reuse unchanged codegen units | **201.2 ms** |
+| Also save the build cache and native bundle through the in-memory VFS on every edit | 223.9 ms |
+
+The median build checkpoint was 837 KiB. The VFS timing includes transferring the bytes to the host and excludes physical disk writes.
 
 #### Type checking without building or running the app
+
+These measurements come from an earlier check-only run on the same Pixel.
 
 | Pixel 10a · median per compiler | Crusty | Tonic's Go TypeScript compiler |
 | --- | ---: | ---: |

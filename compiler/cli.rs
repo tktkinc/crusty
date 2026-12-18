@@ -19,6 +19,8 @@ const HELP: &str = "Crusty — Rust 2024 app compiler for aarch64-apple-darwin
   crusty check --worker                Recheck framed stdin edits in memory
   crusty SDK [--check] [--worker]      Low-level stdin driver with explicit SDK
 
+  --platform NAME [--l4]             Select source variants for check, build or serve
+
 The SDK is resolved relative to this executable. The host links native archives.";
 
 pub fn run() -> Result<(), String> {
@@ -68,6 +70,8 @@ pub fn run() -> Result<(), String> {
     let mut check = cmd == "check" || serve;
     let mut platform = None;
     let mut jobs = None;
+    let mut source_platform = None;
+    let mut l4 = false;
     let mut worker = false;
     let mut project_mode = serve;
     let mut source = None;
@@ -112,6 +116,17 @@ pub fn run() -> Result<(), String> {
                     .ok_or("expected SDK ID")?;
                 platform = Some(crate::persist::id(&s)?);
             }
+            Some("--platform") if modern && source_platform.is_none() => {
+                source_platform = Some(
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .filter(|name| input::valid_platform(name))
+                        .ok_or(
+                            "--platform expects a lowercase platform name with optional digits",
+                        )?,
+                );
+            }
+            Some("--l4") if modern && !l4 => l4 = true,
             Some("--extern") if modern => {
                 let arg = args
                     .next()
@@ -159,7 +174,12 @@ pub fn run() -> Result<(), String> {
             }
         }
     }
-    if !sdk.join("lib/rustlib/aarch64-apple-darwin/lib").is_dir() {
+    if !sdk
+        .join("lib/rustlib")
+        .join(env!("CFG_COMPILER_HOST_TRIPLE"))
+        .join("lib")
+        .is_dir()
+    {
         return Err(format!("missing ARM64 SDK at {}", sdk.display()));
     }
     let settings = Settings {
@@ -172,11 +192,15 @@ pub fn run() -> Result<(), String> {
         json: project_mode,
         output: (modern && !check).then(|| output.unwrap_or_else(|| "libguest.rlib".into())),
     };
+    let explicit = source_platform.is_some() || l4;
+    let selection =
+        input::Selection::new(source_platform.as_deref().unwrap_or(env::consts::OS), l4);
     if project_mode {
         if worker || source.is_some() {
             return Err("project mode accepts only JSON lines on stdin".into());
         }
-        return crate::service::run(settings, serve, platform).map_err(|e| e.to_string());
+        return crate::service::run(settings, serve, platform, selection, explicit)
+            .map_err(|e| e.to_string());
     }
     if worker {
         if source.is_some() {
@@ -192,11 +216,19 @@ pub fn run() -> Result<(), String> {
     {
         return Err("refusing to write a native archive to a Rust source file".into());
     }
-    let project = match source {
+    let (project, origins) = match source {
         Some(p) if p.is_dir() => {
-            input::directory(&p).map_err(|e| format!("{}: {e}", p.display()))?
+            input::directory(&p, &selection).map_err(|e| format!("{}: {e}", p.display()))?
         }
         Some(p) if p != Path::new("-") => {
+            if explicit
+                && let Some(stem) = p.file_stem().and_then(|stem| stem.to_str())
+                && let Some((_, suffix)) = stem.strip_suffix(".l4").unwrap_or(stem).rsplit_once('.')
+                && input::valid_platform(suffix)
+                && suffix != source_platform.as_deref().unwrap_or(env::consts::OS)
+            {
+                return Err(format!("{} is for platform {suffix}", p.display()));
+            }
             let src = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             if let Some(dest) = &settings.output {
                 if let (Ok(a), Ok(b)) = (p.canonicalize(), dest.canonicalize())
@@ -205,14 +237,32 @@ pub fn run() -> Result<(), String> {
                     return Err("output would overwrite source".into());
                 }
             }
-            input::source(src, p.display().to_string())
+            (
+                input::source(src, p.display().to_string()),
+                input::Origins::new(),
+            )
         }
-        _ => input::source(
-            io::read_to_string(io::stdin().lock()).map_err(|e| e.to_string())?,
-            "app.rs".into(),
+        _ => (
+            input::source(
+                io::read_to_string(io::stdin().lock()).map_err(|e| e.to_string())?,
+                "app.rs".into(),
+            ),
+            input::Origins::new(),
         ),
     };
-    let bytes = compile(&settings, project);
+    let bytes = match rustc_span::fatal_error::catch_fatal_errors(|| compile(&settings, project)) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            for (logical, original) in origins {
+                eprintln!(
+                    "note: {} was selected from {}",
+                    logical.display(),
+                    original.display()
+                );
+            }
+            error.raise();
+        }
+    };
     if !modern {
         io::stdout()
             .lock()

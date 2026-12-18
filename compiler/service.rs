@@ -93,6 +93,7 @@ pub(crate) struct Remote {
     inbox: Option<Arc<Mutex<mpsc::Receiver<Reply>>>>,
     view: Arc<Mutex<View>>,
     pub(crate) id: Option<String>,
+    selection: Option<input::Selection>,
 }
 
 pub(crate) fn tagged(project: Option<&str>, mut message: Value) -> Value {
@@ -115,6 +116,12 @@ pub(crate) struct Reply {
 }
 
 impl Remote {
+    pub(crate) fn cache_id(&self, sdk: [u8; 32]) -> [u8; 32] {
+        self.selection
+            .as_ref()
+            .map_or(sdk, |selection| selection.cache_id(sdk))
+    }
+
     pub(crate) fn answer(&self) -> io::Result<Reply> {
         if let Some(inbox) = &self.inbox {
             return inbox
@@ -179,6 +186,18 @@ impl Remote {
         else {
             return Ok(None);
         };
+        if let Some(selection) = &self.selection {
+            for candidate in selection.candidates(name) {
+                if let Some(text) = self.fetch_exact(&candidate)? {
+                    return Ok(Some(text));
+                }
+            }
+            return Ok(None);
+        }
+        self.fetch_exact(name)
+    }
+
+    fn fetch_exact(&self, name: &str) -> io::Result<Option<Arc<str>>> {
         let mut cache = self.view.lock().unwrap();
         if let Some(text) = cache.files.get(name) {
             return Ok(text.clone());
@@ -223,7 +242,11 @@ impl FileLoader for Remote {
     }
 }
 
-fn push(files: &mut BTreeMap<String, Arc<str>>, request: Value) -> Result<input::Project, String> {
+fn push(
+    files: &mut BTreeMap<String, Arc<str>>,
+    request: Value,
+    selection: &input::Selection,
+) -> Result<input::Project, String> {
     let edits: BTreeMap<String, Option<String>> =
         serde_json::from_value(request).map_err(|e| e.to_string())?;
     for key in edits.keys() {
@@ -238,7 +261,7 @@ fn push(files: &mut BTreeMap<String, Arc<str>>, request: Value) -> Result<input:
             files.remove(&name);
         }
     }
-    Ok(input::virtual_project(files))
+    Ok(input::virtual_project(files, selection))
 }
 
 fn execute(
@@ -250,6 +273,7 @@ fn execute(
     save: persist::Save,
 ) -> io::Result<(Value, Vec<u8>)> {
     let id = remote.id.as_deref();
+    let platform = platform.map(|id| remote.cache_id(id));
     let restore = if (settings.check || crate::build_graph()) && !*checked {
         *checked = true;
         platform
@@ -344,6 +368,7 @@ impl Service {
         request: Request,
         platform: Option<[u8; 32]>,
         inbox: Option<mpsc::Receiver<Reply>>,
+        selection: Option<&input::Selection>,
     ) -> io::Result<(Value, Vec<u8>)> {
         if matches!(request, Request::Close) {
             self.idle.lock().unwrap().remove(id);
@@ -358,6 +383,7 @@ impl Service {
                 remote: Remote {
                     id: id.clone(),
                     inbox: None,
+                    selection: selection.cloned(),
                     view: Arc::new(Mutex::new(View {
                         pool: self.pool.clone(),
                         files: BTreeMap::new(),
@@ -451,7 +477,14 @@ impl Service {
     }
 }
 
-pub fn run(mut settings: Settings, pull: bool, platform: Option<[u8; 32]>) -> io::Result<()> {
+pub fn run(
+    mut settings: Settings,
+    pull: bool,
+    platform: Option<[u8; 32]>,
+    selection: input::Selection,
+    explicit: bool,
+) -> io::Result<()> {
+    let pull_selection = (pull && explicit).then_some(&selection);
     if pull && std::env::var_os("CRUSTY_NO_NATIVE_CACHE").is_none() {
         rustc_codegen_cranelift::native_cache::enable();
     }
@@ -467,7 +500,7 @@ pub fn run(mut settings: Settings, pull: bool, platform: Option<[u8; 32]>) -> io
                     .map_err(|e| e.to_string())
                     .and_then(|mut request| {
                         if !pull {
-                            return push(&mut files, request).map(Request::Push);
+                            return push(&mut files, request, &selection).map(Request::Push);
                         }
                         id = project_id(&mut request)?;
                         if settings.concurrent && id.is_none() {
@@ -510,7 +543,8 @@ pub fn run(mut settings: Settings, pull: bool, platform: Option<[u8; 32]>) -> io
                     Ok(request) => request,
                 };
                 if !settings.concurrent {
-                    let result = service.handle(&settings, &id, request, platform, None)?;
+                    let result =
+                        service.handle(&settings, &id, request, platform, None, pull_selection)?;
                     service.finish(id.as_deref(), start, pull, None, result)?;
                     continue;
                 }
@@ -539,7 +573,7 @@ pub fn run(mut settings: Settings, pull: bool, platform: Option<[u8; 32]>) -> io
                 scope.spawn(move || {
                     rustc_session::crusty_set_slot(slot);
                     let result = service
-                        .handle(&settings, &id, request, platform, Some(rx))
+                        .handle(&settings, &id, request, platform, Some(rx), pull_selection)
                         .unwrap_or_else(|e| {
                             (json!({"ok":false,"error":e.to_string()}), Vec::new())
                         });

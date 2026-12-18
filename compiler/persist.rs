@@ -157,14 +157,14 @@ impl Save {
                 }
                 let hash = checksum(
                     remote.id.as_deref(),
-                    &platform,
+                    &remote.cache_id(platform),
                     &[&sizes, &dep, &query, &work],
                 );
                 write(remote, CHECK, &[&hash, &sizes, &dep, &query, &work])?
             }
             Self::Native(key) => {
                 if crate::build_graph() {
-                    let n = save_build(&key.platform, remote)?;
+                    let n = save_build(&remote.cache_id(key.platform), remote)?;
                     reply["build_cache_bytes"] = json!(n);
                     if n == 0 {
                         reply["ok"] = json!(false);

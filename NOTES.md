@@ -68,14 +68,14 @@ For example, an app could ship these files together.
 app.rs
 chat_window.rs           # ChatWindow, ChatWindowProps and a default implementation
 chat_window.macos.rs     # macOS implementation
-chat_window.android.rs   # added when Android support is ready
+chat_window.android.rs   # Android implementation
 ```
 
 Shared code always calls ChatWindow with the same props. Resolve its implementation using the device platform flag before type checking. Only the selected implementation sees the corresponding native API. Type-check it against the shared signature. If the file is absent, use the app's default, which may return an empty element. A broken implementation must produce a diagnostic. An app with no UI for a target can still build and run.
 
 Check all supported targets when developing the app. Compile only the selected target on device. Cache generated code per device using the selected sources, compiler and SDK versions, target features and policy. A change confined to a macOS implementation should leave the Android cache valid.
 
-The current directory loader selects macOS files. Multi-target builds and native UI adapters remain design goals. The Planes and dashboard fixtures simulate UI work for compiler tests.
+The directory compiler and watch accept `--platform NAME` and default to macOS source files. With `--l4`, they select the platform L4 variant first, followed by the platform variant, shared L4 variant and shared source. The flags select sources for the installed compiler target and preview host. The Planes and dashboard fixtures simulate UI work for compiler tests.
 
 ## Size and error recovery
 

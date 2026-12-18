@@ -13,7 +13,16 @@ bin/crusty build cases/stream_ui.rs -o target/libstream.rlib
 echo 'pub fn view() -> ui::Element { ui::Element::empty() }' | bin/crusty check -
 ```
 
-Supply a directory instead of a file for a multi-file app. The entry point is app.rs. The driver collects Rust modules into an in-memory source map under /app. It skips symlinks inside the directory, hidden entries, target and other platform suffixes. For a logical module foo.rs, foo.macos.rs wins over foo.rs. Defining shared props in a different module keeps the signature common. Only the selected implementation is checked. The current target is aarch64-apple-darwin.
+Supply a directory instead of a file for a multi-file app. The entry point is app.rs. The driver collects Rust modules into an in-memory source map under /app. It skips symlinks inside the directory, hidden entries and `target`. Directory inputs and pushed projects default to the compiler's host platform, currently macOS.
+
+Use `crusty check PROJECT --platform android --l4` to check specifically named source variants. For each logical `x.rs`, including `app.rs` and nested `mod.rs`, `--l4` uses the first existing file in this order.
+
+1. `x.<platform>.l4.rs`
+2. `x.<platform>.rs`
+3. `x.l4.rs`
+4. `x.rs`
+
+Without `--l4`, only the platform variant and plain file are candidates. Platform names start with a lowercase ASCII letter and may contain lowercase letters and digits, up to 32 characters. Use ordinary module declarations such as `mod x;`. Directory compilation failures show the original filenames of the selected overrides beside the logical paths. An explicit file uses the supplied path and rejects a mismatched platform suffix when either flag is set. Source selection keeps the same compiler target and SDK, currently `aarch64-apple-darwin`.
 
 The build CLI outputs a native Rust library named guest. A trusted host links it with the matching runtime archives. The compiler targets Rust 2024 with no_std, unsafe code forbidden, aborting panics and overflow checks. File and stdin mode supply only that source. The SDK makes alloc, ui and executor available without explicit extern crate declarations. No unrestricted tonic_std catalog is installed. The Rust language checks and in-memory source loader do not provide process isolation.
 
@@ -23,9 +32,11 @@ The build CLI outputs a native Rust library named guest. A trusted host links it
 
 ## On-demand project service
 
-Run one `bin/crusty serve` process for all projects with the same target, immutable SDK and `--extern` libraries. The caller hosts a read-only view of app sources and can provide writable storage for compiler artifacts. It resolves platform suffixes, generates any policy-specific bindings and supplies a consistent view until the request completes. App files and query state stay in memory unless the host requests persistence. The executable and trusted precompiled SDK metadata are installed files.
+Run one `bin/crusty serve` process for all projects with the same target, immutable SDK and `--extern` libraries. The caller hosts a read-only view of app sources and can provide writable storage for compiler artifacts. The caller generates any policy-specific bindings and supplies a consistent view until the request completes. App files and query state stay in memory unless the host requests persistence. The executable and trusted precompiled SDK metadata are installed files.
 
 The default protocol is serial (`--jobs 1`). Send one JSON line with `{"op":"check"}` or `{"op":"build"}`. Crusty sends a line such as `{"read":"app.rs"}` when it needs a logical source path. Reply with a JSON string containing the UTF-8 source or the JSON value `null` for an absent path. Repeat until a response with `ok` arrives. Each input line is limited to 64 MiB. Close stdin to end the session.
+
+With no source selection flags, the caller continues to resolve suffixes and supply logical files. With `--platform NAME` or `--l4`, supply the original source filenames. For each requested logical path, Crusty sends `read` callbacks for candidates in priority order and stops at the first content reply. For example, `serve --platform android --l4` probes `app.android.l4.rs`, `app.android.rs`, `app.l4.rs` and `app.rs` in that order. Diagnostics still identify logical paths under `/app`.
 
 ### Switching projects
 
@@ -88,7 +99,7 @@ For example, in this transcript the arrows show the direction relative to Crusty
 ← {"ok":true,"diagnostics":[],"elapsed_us":1200,"object_bytes":0}
 ```
 
-Reads follow Rust module declarations, including transitive modules. Both existing files and misses are cached. Include every changed, added or removed logical path in `invalidate` on the next check or build. Use `"reset":true` to clear all source and existence entries if the changes are unknown. Both `invalidate` and `reset` apply only to the selected project. Rust `use` imports names from the modules or external libraries already declared. Declaring every SDK file in one index would make rustc read every file.
+Reads follow Rust module declarations, including transitive modules. Both existing files and misses are cached. Include every changed, added or removed path in `invalidate` on the next check or build. With compiler source selection enabled, invalidate the original filename, including its suffix. Adding a previously absent variant invalidates that path’s cached miss. Use `"reset":true` to clear all source and existence entries if the changes are unknown. Both `invalidate` and `reset` apply only to the selected project. Rust `use` imports names from the modules or external libraries already declared. Declaring every SDK file in one index would make rustc read every file.
 
 The final JSON line includes the diagnostics described below. Protocol errors return `ok: false` and an `error` message. Always read exactly `object_bytes` raw bytes immediately after that line before reading any more JSON. Only successful builds return nonzero lengths. By default this is a single regenerated Mach-O object for aarch64-apple-darwin. Crusty uses no assembler or external linker. Checks reuse the last successful in-memory query snapshot. The compiler catches rustc's fatal diagnostic sentinel, discards incomplete writes before the next check and keeps the connection alive. Internal compiler bugs can still end the process. Guest panic behavior remains abort.
 
@@ -107,7 +118,7 @@ Run `python3 crusty/counter_link.py` to [compare linking and loading](../NOTES.m
 The host supplies the executable mappings and the matching metadata for the selected SDK. The [cache API](../loader/src/cache.rs) keeps the app object independent of those mappings. Use `Image::load_cached` with two host-provided 32-byte IDs.
 
 - The platform ID identifies a compatible set of compiler, target, SDK metadata and library ABIs. Change it whenever an old guest might be incompatible, even if every exported name still exists. A unique SDK build ID works as a conservative default.
-- The source ID covers the app and its selected or generated inputs, including build options. A host with immutable snapshots can supply the snapshot ID directly.
+- The source ID covers the app and its selected or generated inputs, including build options and explicit source selection. A host with immutable snapshots can supply the snapshot ID directly.
 
 The caller passes a trusted cache record or an empty vector, a build callback and an import resolver. A matching record skips compilation. Every load resolves the actual addresses for this process. On a miss, build from source using a compiler session for the matching SDK. If compilation or binding fails, propagate the error. The loader leaves the old record untouched. Persist the replacement only on `CacheStatus::Rebuilt`. The IDs check compatibility and provide no authentication. Keep all platform mappings alive while the app or its callbacks can run.
 
@@ -144,11 +155,11 @@ The same connection carries binary callbacks. Each header and response is one JS
 - For `{"read":".crusty/compiler.cache","binary":true}`, reply with `null` for a miss or `{"bytes":N}` followed immediately by N bytes. The first check reports `snapshot` as `missing`, `discarded` or `restored`. The `graph_loaded` flag indicates whether rustc decoded a compatible dependency graph.
 - For `{"write":PATH,"bytes":N}`, consume N raw bytes, atomically replace that file and reply `true`. On failure leave the previous file intact and reply `false`. The compiler reports `written_bytes` or an error. Failed compilation never requests a write. The current artifact limit is 256 MiB per record.
 
-The snapshot groups the dependency graph, serialized queries and work product index. A checksum covers these bytes, their lengths, the format revision, target, compiler version, platform ID and, when supplied, project ID. A damaged or incompatible snapshot falls back to a fresh check. Only restore trusted data. The compiler copies VFS bytes into its existing in-memory cache without mapping the VFS file. See the [host example and benchmark](../crusty/persist_test.py).
+The snapshot groups the dependency graph, serialized queries and work product index. A checksum covers these bytes, their lengths, the format revision, target, compiler version, platform ID, explicit source selection and, when supplied, project ID. The selection also distinguishes native compilation checkpoints. Runnable artifacts still use the original host-supplied platform and source IDs. A damaged or incompatible snapshot falls back to a fresh check. Only restore trusted data. The compiler copies VFS bytes into its existing in-memory cache without mapping the VFS file. See the [host example and benchmark](../crusty/persist_test.py).
 
 ## In-memory project checks
 
-Start `bin/crusty check --project` once per app and target. Write one JSON object per line to stdin and read one JSON response per line from stdout, in order. The first request supplies the project. Subsequent requests contain only edits. An empty object rechecks the current project. Close stdin to forget it.
+Start `bin/crusty check --project` once per app and target. The same `--platform` and `--l4` options select among the original filenames pushed to the project. Write one JSON object per line to stdin and read one JSON response per line from stdout, in order. The first request supplies the project. Subsequent requests contain only edits. An empty object rechecks the current project. Close stdin to forget it.
 
 ```jsonl
 {"app.rs":"mod label; pub fn view() -> i32 { label::count() }","label.rs":"pub fn count() -> i32 { 1 }"}
@@ -157,11 +168,11 @@ Start `bin/crusty check --project` once per app and target. Write one JSON objec
 {"label.rs":null}
 ```
 
-Each entry replaces the complete UTF-8 source at a relative path. Null deletes it. Use slash-separated Rust paths under the virtual root, with no hidden, empty, parent or `target` components. Invalid requests return `ok: false` with an `error` string and leave the source map intact. A line over 64 MiB closes the connection. Source edits persist even when type checking fails. Only modules reachable from `app.rs` are checked. macOS overrides appear under their logical module names in diagnostics.
+Each entry replaces the complete UTF-8 source at a relative path. Null deletes it. Use slash-separated Rust paths under the virtual root, with no hidden, empty, parent or `target` components. Invalid requests return `ok: false` with an `error` string and leave the source map intact. A line over 64 MiB closes the connection. Source edits persist even when type checking fails. Only modules reachable from `app.rs` are checked. Selected overrides appear under their logical module names in diagnostics.
 
 Responses contain `ok`, `elapsed_us` and a `diagnostics` array of rustc JSON diagnostics, including warnings. For the second edit above, look for `code.code` equal to `E0308` and the primary span's `file_name` equal to `/app/label.rs`. Lines and columns start at one. Byte offsets start at zero and exclude the ending byte.
 
-Project mode now shares the service's in-process error recovery and incremental cache. It keeps pushed files in RAM and supports checks only. Run `python3 crusty/project_test.py` to exercise it.
+Project mode now shares the service's in-process error recovery and incremental cache. It keeps pushed files in RAM and supports checks only. Run `python3 crusty/project_test.py` to exercise it and `python3 crusty/platform_test.py` to check source selection across directory, push and pull modes.
 
 ## Single-source resident checks
 

@@ -64,20 +64,36 @@ def new(root):
     print(f"  cd {root}\n  ./crusty watch")
 
 
-def sources(root):
+def sources(root, platform="macos", l4=False):
+    suffixes = (f".{platform}.l4", f".{platform}", ".l4", "") if l4 else (f".{platform}", "")
+    priorities = {suffix: rank for rank, suffix in enumerate(suffixes)}
     selected = {}
     for folder, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "target"]
+        dirs[:] = [name for name in dirs
+                   if not name.startswith(".") and name != "target"]
         for name in names:
-            path = Path(folder) / name
-            if name.startswith(".") or not name.endswith(".rs") or path.is_symlink() or not path.is_file():
+            if name.startswith(".") or not name.endswith(".rs"):
                 continue
-            key = str(path.relative_to(root))
-            if name.endswith(".macos.rs"):
-                selected[key[:-9]+".rs"] = path
-            elif "." not in name[:-3]:
-                selected.setdefault(key, path)
-    return selected
+            base, separator, suffix = name[:-3].partition(".")
+            rank = priorities.get(separator + suffix)
+            if rank is None:
+                continue
+            path = Path(folder) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            key = str(path.with_name(base + ".rs").relative_to(root))
+            if key not in selected or rank < selected[key][0]:
+                selected[key] = (rank, path)
+    return {name: path for name, (_, path) in selected.items()}
+
+
+def preview_platform_id(platform, l4):
+    # The watch adapter sends resolved logical paths to the compiler service.
+    # Bind its persistent artifacts to the source selection as well as the SDK.
+    if platform == "macos" and not l4:
+        return PLATFORM
+    mode = f"{platform}\0{int(l4)}".encode("ascii")
+    return hashlib.sha256(b"crusty/watch/source-selection/v1\0" + PLATFORM + mode).digest()
 
 
 def edit_summary(before, after):
@@ -135,16 +151,17 @@ def save(root, name, data):
     os.replace(f.name, path)
 
 
-def cached(record, source):
-    return (len(record) > 80 and record[:72] == b"CRMA64\0\x01"+PLATFORM+source
+def cached(record, source, platform_id=PLATFORM):
+    return (len(record) > 80 and record[:72] == b"CRMA64\0\x01"+platform_id+source
             and int.from_bytes(record[72:80], "little") == len(record)-80)
 
 
 class Compiler:
-    def __init__(self, root):
+    def __init__(self, root, platform_id=PLATFORM):
         self.root = root
+        self.platform_id = platform_id
         self.files = {}
-        self.proc = subprocess.Popen([EXE, "serve", "--platform-id", PLATFORM.hex()],
+        self.proc = subprocess.Popen([EXE, "serve", "--platform-id", platform_id.hex()],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      env={"PATH": "/no-tools"})
 
@@ -181,7 +198,7 @@ class Compiler:
                 if name not in (CACHE, NATIVE) or len(data) != msg["bytes"]:
                     raise RuntimeError("invalid artifact from compiler")
                 if name == NATIVE:
-                    if not cached(data, source):
+                    if not cached(data, source, self.platform_id):
                         raise RuntimeError("incompatible native artifact")
                     record = data
                 else:
@@ -426,10 +443,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def watch(project, addr, port):
+def watch(project, addr, port, platform="macos", l4=False):
     log("crusty watch", datetime.fromtimestamp(int(sys.argv[1]) / 1e9))
     root = project.resolve()
-    if not root.is_dir() or not (root/"app.rs").is_file():
+    if not root.is_dir() or "app.rs" not in sources(root, platform, l4):
         raise ValueError(f"missing app.rs in {root}")
     if (root/".crusty").is_symlink():
         raise ValueError("expected a local .crusty directory")
@@ -445,6 +462,7 @@ def watch(project, addr, port):
     server.preview = preview = Preview()
     threading.Thread(target=server.serve_forever,daemon=True).start()
     log(f"Watching {root}  ·  http://{addr}{suffix}/")
+    platform_id = preview_platform_id(platform, l4)
     compiler = None
     seen = css = None
     files = {}
@@ -460,14 +478,14 @@ def watch(project, addr, port):
                         preview.send(css=True)
                     log("stylesheet updated")
                 css = stamp
-                paths = sources(root)
+                paths = sources(root, platform, l4)
                 sig = signature(paths)
                 if seen != sig:
                     checkpoint = None
                     started = START if first else time.monotonic()
                     if not first:
                         time.sleep(.015)
-                        paths = sources(root)
+                        paths = sources(root, platform, l4)
                         sig = signature(paths)
                     seen = sig
                     updated = {name:path.read_text() for name,path in paths.items()}
@@ -477,13 +495,13 @@ def watch(project, addr, port):
                     source = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).digest()
                     native = root/NATIVE
                     record = native.read_bytes() if native.is_file() and native.stat().st_size <= 64<<20 else b""
-                    hit = cached(record,source)
+                    hit = cached(record, source, platform_id)
                     if hit:
                         log("native cache hit")
                         preview.mount(record,started)
                     else:
                         if compiler is None:
-                            compiler=Compiler(root)
+                            compiler=Compiler(root, platform_id)
                         # A build already type-checks. Leave the standalone
                         # check for an idle moment to refresh the checkpoint.
                         record=compiler.request("build",files,source,True)
@@ -494,7 +512,7 @@ def watch(project, addr, port):
                 elif checkpoint is not None and time.monotonic() >= checkpoint:
                     checkpoint = None
                     if compiler is None:
-                        compiler = Compiler(root)
+                        compiler = Compiler(root, platform_id)
                     compiler.request("check", files, source, True)
             except (OSError, RuntimeError, ValueError) as exc:
                 first=False
@@ -522,13 +540,18 @@ def main():
     serve.add_argument("--addr", type=ipaddress.IPv4Address, default="127.0.0.1",
                        help="specific local IPv4 address (default 127.0.0.1)")
     serve.add_argument("--port",type=int,default=5173)
+    serve.add_argument("--platform", default="macos", metavar="NAME",
+                       help="select source variants (default macos)")
+    serve.add_argument("--l4", action="store_true", help="include L4 source variants")
     args=parser.parse_args(sys.argv[2:])
     if args.cmd=="new":
         new(args.directory)
     else:
         if not 0 <= args.port <= 65535:
             parser.error("port must be between 0 and 65535")
-        watch(args.directory,args.addr,args.port)
+        if not re.fullmatch(r"[a-z][a-z0-9]{0,31}", args.platform):
+            parser.error("--platform expects a lowercase platform name with optional digits")
+        watch(args.directory, args.addr, args.port, args.platform, args.l4)
 
 
 if __name__ == "__main__":

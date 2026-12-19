@@ -95,7 +95,7 @@ The [measurements](NOTES.md#size-and-error-recovery) exclude platform libraries 
 
 ## Try it
 
-The prototype currently targets Apple Silicon macOS. See the [build prerequisites](NOTES.md#build-and-test).
+The browser preview runs on Apple Silicon macOS. See the [build prerequisites](NOTES.md#build-and-test).
 
 ```sh
 ./build.sh --bootstrap
@@ -121,3 +121,40 @@ bin/crusty serve --jobs 2 --build-cache 16 --platform-id "$PLATFORM_ID"
 Set `PLATFORM_ID` to a 64-digit hex fingerprint of the compiler, target, SDK and runtime ABI. [Two concurrent projects](compiler/README.md#two-concurrent-projects) share immutable library metadata and keep separate diagnostics and caches. The 16 codegen units set how finely the compiler can reuse native code. Each build still uses sequential frontend and backend settings.
 
 With [incremental builds](compiler/README.md#incremental-native-builds) enabled, send `persist: true` and the source ID on a build to save the project's checkpoint and runnable bundle. The [ARM64 loader](loader/src/lib.rs) can load that bundle without starting the compiler. The [native counter benchmark](NOTES.md#native-counter-linking) demonstrates loading app code against a precompiled runtime.
+
+
+## Build an Android image
+
+From an Apple Silicon Mac with Python 3, Android NDK r27 and the pinned
+`nightly-2026-11-25` Rust compiler, install the `rustc-dev` component and
+`aarch64-linux-android` Rust target. Use `--host` to build the macOS packaging
+compiler or omit it to build the compiler executable for ARM64 Android.
+
+```sh
+compiler/build-android.sh --host "$NDK" target/android
+compiler/build-android.sh "$NDK" target/android
+target/android/host-sdk/bin/crusty android-image --l4 app.rs -o app.o
+```
+
+The Android package is in `target/android/sdk`. It includes an API 28
+compiler binary with 16 KiB load segment alignment and the matching Rust
+metadata under `lib/rustlib/aarch64-linux-android/lib`. If the executable
+and SDK live separately on the device, pass `--sysroot` explicitly.
+
+```sh
+/path/to/crusty android-image --sysroot /path/to/sdk --l4 app.rs -o app.o
+```
+
+The `android-image` command uses the safe, `no_std` Rust frontend and
+exports one fixed entry with the following signature.
+
+```rust
+pub extern "C" fn tonic_app_entry() -> u64 {
+    42
+}
+```
+
+The result is a little-endian AArch64 ELF relocatable object. The embedding
+host must place its sections, apply its relocations, and resolve any
+supported imports before calling `tonic_app_entry`. The compiler preserves
+code, data, and unwind relocations.

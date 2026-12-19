@@ -1,3 +1,4 @@
+mod android_image;
 #[path = "../loader/src/app_key.rs"]
 mod app_key;
 mod cli;
@@ -29,7 +30,7 @@ fn main() {
 fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
     use rustc_session::config::{ExternEntry, ExternLocation, Externs, OutFileName};
     let check = settings.check;
-    let object = settings.json && !check;
+    let object = (settings.json || settings.android_image) && !check;
     let loader: Option<Box<dyn rustc_span::source_map::FileLoader + Send + Sync>> =
         Some(project.sources);
     let mut config = Config {
@@ -55,6 +56,12 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
         make_codegen_backend: None,
         using_internal_features: &INTERNAL,
     };
+    if settings.android_image {
+        config.opts.target_triple =
+            rustc_target::spec::TargetTuple::from_tuple(android_image::TARGET);
+        config.override_queries = Some(android_image::queries);
+        config.opts.cg.debuginfo = rustc_session::config::DebugInfo::None;
+    }
     if settings.json {
         use rustc_session::output::ErrorOutputType;
         let ErrorOutputType::HumanReadable { kind, color_config } = config.opts.error_format else {
@@ -122,8 +129,8 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
             // Compute the crate hash from HIR without encoding a crate metadata file.
             config.opts.unstable_opts.metadata_crate_hash = false;
         }
-        let incremental =
-            query_only || (!settings.json && std::env::var_os("TONIC_INCREMENTAL").is_some());
+        let incremental = !settings.android_image
+            && (query_only || (!settings.json && std::env::var_os("TONIC_INCREMENTAL").is_some()));
         if incremental {
             config.opts.incremental = Some(if ram { "@tonic-ram" } else { "incr" }.into());
         }
@@ -176,6 +183,9 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
             let krate = parse(&compiler.sess);
             let (linker, session) = create_and_enter_global_ctxt(compiler, krate, |tcx| {
                 passes::full_analysis(tcx);
+                if settings.android_image {
+                    android_image::validate_entry(tcx);
+                }
                 if check && !metadata {
                     return None;
                 }

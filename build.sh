@@ -39,7 +39,7 @@ python3 crusty/loader.py "$work"
 python3 compiler/resident.py "$work"
 mkdir -p "$work/loader/src"
 cp loader/src/app_key.rs "$work/loader/src/"
-cp compiler/persist.rs compiler/service.rs compiler/cli.rs compiler/input.rs "$work/src/"
+cp compiler/android_image.rs compiler/persist.rs compiler/service.rs compiler/cli.rs compiler/input.rs "$work/src/"
 cp compiler/main.rs "$work/src/main.rs"
 export CARGO_PROFILE_RELEASE_LTO=off
 export RUSTFLAGS="-Awarnings -Zlocation-detail=none -Zfmt-debug=shallow"

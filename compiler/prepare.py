@@ -15,7 +15,7 @@ if root.name in ("slim","compact","app"):
     s=p.read_text()
     start=s.index("\nsupported_targets! {")
     end=s.index("\n}",start)
-    updated=s[:start]+'\nsupported_targets! {\n    ("aarch64-apple-darwin", aarch64_apple_darwin),\n    ("wasm32-wasip2", wasm32_wasip2),'+s[end:]
+    updated=s[:start]+'\nsupported_targets! {\n    ("aarch64-apple-darwin", aarch64_apple_darwin),\n    ("aarch64-linux-android", aarch64_linux_android),\n    ("wasm32-wasip2", wasm32_wasip2),'+s[end:]
     if updated!=s:
         p.write_text(updated)
     # Remove the long explanations used by rustc --explain.

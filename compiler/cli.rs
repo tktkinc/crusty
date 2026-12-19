@@ -6,11 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "Crusty — Rust 2024 app compiler for aarch64-apple-darwin
+const HELP: &str = "Crusty — Rust 2024 app compiler
   crusty new DIRECTORY                 Create a JSX project with a pinned SDK
   crusty watch [DIR] [--addr IP] [--port N]  Start the browser preview
   crusty check SOURCE                  Check a file, project directory or - for stdin
   crusty build SOURCE [-o ARCHIVE]     Emit a native Rust archive (libguest.rlib)
+  crusty android-image [--sysroot SDK] SOURCE -o OBJECT  Emit a relocatable ARM64 Android ELF image
   crusty serve [--extern NAME=PATH]   Multi-project VFS checks and native builds
     --build-cache N                   Incremental native builds with 1 to 256 codegen units
     --jobs 1|2                        Concurrent projects (default 1, tagged replies for 2)
@@ -30,9 +31,10 @@ pub fn run() -> Result<(), String> {
     };
     if cmd == "--version" || cmd == "-V" {
         println!(
-            "crusty {} (rustc {}, aarch64-apple-darwin)",
+            "crusty {} (rustc {}, {})",
             env!("CARGO_PKG_VERSION"),
-            env!("CFG_VERSION")
+            env!("CFG_VERSION"),
+            env!("CFG_COMPILER_HOST_TRIPLE")
         );
         return Ok(());
     }
@@ -65,7 +67,8 @@ pub fn run() -> Result<(), String> {
         return Err(format!("cannot launch preview tools with python3: {err}"));
     }
     let serve = cmd == "serve";
-    let modern = cmd == "build" || cmd == "check" || serve;
+    let android_image = cmd == "android-image";
+    let modern = cmd == "build" || cmd == "check" || serve || android_image;
     let mut libs = std::collections::BTreeMap::new();
     let mut check = cmd == "check" || serve;
     let mut platform = None;
@@ -76,6 +79,7 @@ pub fn run() -> Result<(), String> {
     let mut project_mode = serve;
     let mut source = None;
     let mut output = None;
+    let mut explicit_sysroot = None;
     let sdk = if modern {
         let exe = env::current_exe().map_err(|e| e.to_string())?;
         exe.parent()
@@ -90,6 +94,11 @@ pub fn run() -> Result<(), String> {
     };
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--sysroot") if android_image && explicit_sysroot.is_none() => {
+                explicit_sysroot = Some(PathBuf::from(
+                    args.next().ok_or("expected directory after --sysroot")?,
+                ));
+            }
             Some("--check") if !modern => check = true,
             Some("--project") if modern && check && !project_mode => project_mode = true,
             Some("--build-cache") if serve => {
@@ -174,16 +183,29 @@ pub fn run() -> Result<(), String> {
             }
         }
     }
-    if !sdk
-        .join("lib/rustlib")
-        .join(env!("CFG_COMPILER_HOST_TRIPLE"))
-        .join("lib")
-        .is_dir()
-    {
+    if android_image {
+        if output.is_none() {
+            return Err("android-image requires an output path after -o".into());
+        }
+        if source_platform
+            .as_deref()
+            .is_some_and(|name| name != "android")
+        {
+            return Err("android-image requires the android platform".into());
+        }
+    }
+    let sdk = explicit_sysroot.unwrap_or(sdk);
+    let target = if android_image {
+        crate::android_image::TARGET
+    } else {
+        env!("CFG_COMPILER_HOST_TRIPLE")
+    };
+    if !sdk.join("lib/rustlib").join(target).join("lib").is_dir() {
         return Err(format!("missing ARM64 SDK at {}", sdk.display()));
     }
     let settings = Settings {
         sdk,
+        android_image,
         concurrent: jobs == Some(2),
         libs,
         check,
@@ -193,8 +215,12 @@ pub fn run() -> Result<(), String> {
         output: (modern && !check).then(|| output.unwrap_or_else(|| "libguest.rlib".into())),
     };
     let explicit = source_platform.is_some() || l4;
-    let selection =
-        input::Selection::new(source_platform.as_deref().unwrap_or(env::consts::OS), l4);
+    let selected_platform = source_platform.as_deref().unwrap_or(if android_image {
+        "android"
+    } else {
+        env::consts::OS
+    });
+    let selection = input::Selection::new(selected_platform, l4);
     if project_mode {
         if worker || source.is_some() {
             return Err("project mode accepts only JSON lines on stdin".into());
@@ -225,7 +251,7 @@ pub fn run() -> Result<(), String> {
                 && let Some(stem) = p.file_stem().and_then(|stem| stem.to_str())
                 && let Some((_, suffix)) = stem.strip_suffix(".l4").unwrap_or(stem).rsplit_once('.')
                 && input::valid_platform(suffix)
-                && suffix != source_platform.as_deref().unwrap_or(env::consts::OS)
+                && suffix != selected_platform
             {
                 return Err(format!("{} is for platform {suffix}", p.display()));
             }
@@ -263,7 +289,10 @@ pub fn run() -> Result<(), String> {
             error.raise();
         }
     };
-    if !modern {
+    if android_image {
+        let path = settings.output.as_ref().unwrap();
+        fs::write(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    } else if !modern {
         io::stdout()
             .lock()
             .write_all(&bytes)
@@ -274,6 +303,7 @@ pub fn run() -> Result<(), String> {
 
 #[derive(Clone)]
 pub struct Settings {
+    pub android_image: bool,
     pub concurrent: bool,
     pub sdk: PathBuf,
     pub libs: std::collections::BTreeMap<String, PathBuf>,

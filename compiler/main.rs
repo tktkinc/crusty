@@ -30,7 +30,7 @@ fn main() {
 fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
     use rustc_session::config::{ExternEntry, ExternLocation, Externs, OutFileName};
     let check = settings.check;
-    let object = (settings.json || settings.android_image) && !check;
+    let object = (settings.script || settings.json || settings.android_image) && !check;
     let loader: Option<Box<dyn rustc_span::source_map::FileLoader + Send + Sync>> =
         Some(project.sources);
     let mut config = Config {
@@ -88,7 +88,12 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
             nounused_dep: true,
             force: false,
         };
-        for name in ["alloc", "ui", "executor"] {
+        let names = if settings.script {
+            &["alloc", "ui", "executor", "web", "script"][..]
+        } else {
+            &["alloc", "ui", "executor"][..]
+        };
+        for &name in names {
             externs.insert(
                 name.to_owned(),
                 entry(ExternLocation::FoundInLibrarySearchDirectories),
@@ -111,7 +116,12 @@ fn compile(settings: &cli::Settings, project: input::Project) -> Vec<u8> {
             config.opts.jobs.frontend = rustc_session::config::JobsMode::Parallel(n);
         }
     }
-    config.opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+    // The Android loader accepts a plain C entry and has no guest catch boundary.
+    config.opts.cg.panic = Some(if settings.android_image || cfg!(target_os = "android") {
+        rustc_target::spec::PanicStrategy::Abort
+    } else {
+        rustc_target::spec::PanicStrategy::Unwind
+    });
     config.opts.cg.overflow_checks = Some(true);
     config.opts.unstable_opts.mir_opt_level = Some(2);
     {

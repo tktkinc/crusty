@@ -1,5 +1,7 @@
 // Trusted no_std test host. Keep the guest and all dependencies on the same sysroot.
 #![no_std]
+#![feature(lang_items)]
+#![allow(internal_features)]
 #![no_main]
 extern crate alloc;
 use alloc::{
@@ -49,8 +51,20 @@ fn output(fd: i32, mut s: &[u8]) {
     }
 }
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    unsafe { abort() }
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    #[cfg(loaded)]
+    {
+        unsafe extern "C-unwind" {
+            fn crusty_raise(p: *const u8, len: usize) -> !;
+        }
+        // Copy the message into host storage before unwinding the guest stack.
+        let message = format!("{info}");
+        unsafe { crusty_raise(message.as_ptr(), message.len()) }
+    }
+    #[cfg(not(loaded))]
+    unsafe {
+        abort()
+    }
 }
 macro_rules! println { ($($a:tt)*)=>{output(2,format!("{}\n",format_args!($($a)*)).as_bytes())} }
 struct Instant(u64);
@@ -62,8 +76,26 @@ impl Instant {
         core::time::Duration::from_nanos(Self::now().0 - self.0)
     }
 }
-// Stock alloc references the unwinder even in this panic-abort harness.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_eh_personality() -> ! {
-    unsafe { abort() }
+// The runtime archive uses a trimmed core. The resident std bridge owns
+// both exception creation and the matching Rust personality routine.
+#[lang = "eh_personality"]
+unsafe extern "C" fn rust_eh_personality(
+    version: i32,
+    actions: u32,
+    class: u64,
+    exception: *mut u8,
+    context: *mut u8,
+) -> i32 {
+    #[cfg(loaded)]
+    unsafe {
+        unsafe extern "C" {
+            fn crusty_personality(v: i32, a: u32, c: u64, e: *mut u8, ctx: *mut u8) -> i32;
+        }
+        crusty_personality(version, actions, class, exception, context)
+    }
+    // Standalone no_std benchmark executables have no recovery boundary.
+    #[cfg(not(loaded))]
+    unsafe {
+        abort()
+    }
 }

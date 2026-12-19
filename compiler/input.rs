@@ -194,3 +194,8 @@ pub fn virtual_project(files: &BTreeMap<String, Arc<str>>, selection: &Selection
         )),
     }
 }
+
+/// Keep the user's line numbers and allow a trailing line comment.
+pub fn script(text: &str) -> String {
+    format!("script::entry!{{{text}\n}}")
+}

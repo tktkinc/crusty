@@ -28,7 +28,7 @@ build(){
   emit="metadata=$dest/lib$name.rmeta"
   if [[ $kind != check ]]; then emit="$emit,link=$d/native/lib$name.rlib"; fi
   "${rust[@]}" --sysroot "$d" --crate-type rlib --crate-name "$name" --edition 2024 --cap-lints allow \
-    --emit "$emit" -Cpanic=abort -O -Cembed-bitcode=no -Zembed-metadata=no -Zmeta-stats "${flags[@]}" "$@" >"$d/$name.log" 2>&1 || { head -30 "$d/$name.log"; exit 1; }
+    --emit "$emit" -Cpanic=unwind -O -Cembed-bitcode=no -Zembed-metadata=no -Zmeta-stats "${flags[@]}" "$@" >"$d/$name.log" 2>&1 || { head -30 "$d/$name.log"; exit 1; }
   ls -lh "$dest/lib$name.rmeta"
 }
 build core "${features[@]}" "$src/core/src/lib.rs"

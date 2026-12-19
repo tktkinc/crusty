@@ -20,11 +20,14 @@ def install(source, dest):
 def build():
     with tempfile.TemporaryDirectory(dir=out) as folder:
         work = Path(folder)
+        sp.run(rust + native("speed") + ["--crate-name=script", "-Cembed-bitcode=no", "--crate-type=rlib",
+               "--emit", "metadata,link", "--out-dir", work, "crusty/script.rs"], check=True)
         meta = work / "libweb.rmeta"
         sp.run(rust + native("speed") + ["--crate-name=web", "-Cembed-bitcode=no", "--crate-type=rlib",
                "--extern", f"ui={sdk}/libui.rmeta", "--extern", f"ui={out}/ui/libui.rlib",
                "--emit", f"metadata={meta},link={work}/libweb.rlib", "web/lib.rs"], check=True)
         _, host, bridge = runtime(work, web=True)
+        install(work / "libscript.rmeta", sdk / "libscript.rmeta")
         install(meta, sdk / meta.name)
         install(host, package / "web/host")
         install(bridge, package / "web/libloader.dylib")

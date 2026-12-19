@@ -90,6 +90,7 @@ impl Drop for View {
 
 #[derive(Clone)]
 pub(crate) struct Remote {
+    script: bool,
     inbox: Option<Arc<Mutex<mpsc::Receiver<Reply>>>>,
     view: Arc<Mutex<View>>,
     pub(crate) id: Option<String>,
@@ -141,15 +142,16 @@ impl Remote {
         if request["op"] != "check" && request["op"] != "build" {
             return Err("expected check or build".into());
         }
-        if request.get("reset").is_some_and(|v| !v.is_boolean())
+        if request.get("script").is_some_and(|v| !v.is_boolean())
+            || request.get("reset").is_some_and(|v| !v.is_boolean())
             || request.as_object().unwrap().keys().any(|k| {
                 !matches!(
                     k.as_str(),
-                    "op" | "invalidate" | "reset" | "persist" | "source_id"
+                    "op" | "script" | "invalidate" | "reset" | "persist" | "source_id"
                 )
             })
         {
-            return Err("unknown request key or invalid reset flag".into());
+            return Err("unknown request key or invalid script/reset flag".into());
         }
         let paths: Vec<String> = match request.get("invalidate") {
             None => Vec::new(),
@@ -234,7 +236,13 @@ impl FileLoader for Remote {
     }
     fn read_file(&self, path: &Path) -> io::Result<String> {
         self.fetch(path)?
-            .map(|s| s.to_string())
+            .map(|s| {
+                if self.script && path == Path::new("/app/app.rs") {
+                    input::script(&s)
+                } else {
+                    s.to_string()
+                }
+            })
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing virtual file"))
     }
     fn read_binary_file(&self, _: &Path) -> io::Result<Arc<[u8]>> {
@@ -381,6 +389,7 @@ impl Service {
             .remove(id)
             .unwrap_or_else(|| ProjectState {
                 remote: Remote {
+                    script: false,
                     id: id.clone(),
                     inbox: None,
                     selection: selection.cloned(),
@@ -400,6 +409,7 @@ impl Service {
             checked,
             native,
         } = &mut state;
+        remote.script = settings.script;
         remote.inbox = inbox.map(|rx| Arc::new(Mutex::new(rx)));
         let (project, save) = match request {
             Request::Push(project) => (project, persist::Save::None),
@@ -518,6 +528,7 @@ pub fn run(
                         let paths = Remote::validate(&request)?;
                         let save = persist::Save::parse(&request, platform)?;
                         settings.check = request["op"] == "check";
+                        settings.script = request["script"] == true;
                         Ok(Request::Pull {
                             reset: request["reset"] == true,
                             paths,

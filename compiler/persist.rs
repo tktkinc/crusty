@@ -12,7 +12,7 @@ const BUILD: &str = ".crusty/build.cache";
 const APP: &str = ".crusty/app.native";
 pub(crate) const LIMIT: usize = 256 << 20;
 const FORMAT: &[u8] =
-    concat!("crusty-check-v1/aarch64-apple-darwin/", env!("CFG_VERSION")).as_bytes();
+    concat!("crusty-check-v2-unwind/aarch64-apple-darwin/", env!("CFG_VERSION")).as_bytes();
 
 pub fn id(s: &str) -> Result<[u8; 32], String> {
     blake3::Hash::from_hex(s)
@@ -189,7 +189,7 @@ impl Save {
 
 // The complete native graph and its exact matching objects form one checkpoint.
 // Never restore an object independently of rustc's dependency tracking.
-const BUILD_VERSION: &[u8] = b"crusty-build-v1";
+const BUILD_VERSION: &[u8] = b"crusty-build-v2-unwind";
 
 fn save_build(platform: &[u8; 32], remote: &Remote) -> io::Result<usize> {
     let graph = rustc_incremental::crusty_snapshot()

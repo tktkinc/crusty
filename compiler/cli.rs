@@ -9,6 +9,7 @@ use std::{
 const HELP: &str = "Crusty — Rust 2024 app compiler
   crusty new DIRECTORY                 Create a JSX project with a pinned SDK
   crusty watch [DIR] [--addr IP] [--port N]  Start the browser preview
+  crusty run [--check] FILE|-          Run Rust statements and print the final expression
   crusty check SOURCE                  Check a file, project directory or - for stdin
   crusty build SOURCE [-o ARCHIVE]     Emit a native Rust archive (libguest.rlib)
   crusty android-image [--sysroot SDK] SOURCE -o OBJECT  Emit a relocatable ARM64 Android ELF image
@@ -65,6 +66,17 @@ pub fn run() -> Result<(), String> {
             .args(args)
             .exec();
         return Err(format!("cannot launch preview tools with python3: {err}"));
+    }
+    if cmd == "run" {
+        let mut file = args.next().ok_or("expected script file or - for stdin")?;
+        let check = file == "--check";
+        if check {
+            file = args.next().ok_or("expected script file or - for stdin")?;
+        }
+        if args.next().is_some() {
+            return Err("expected a single script file or - for stdin".into());
+        }
+        return run_script(Path::new(&file), check);
     }
     let serve = cmd == "serve";
     let android_image = cmd == "android-image";
@@ -212,6 +224,7 @@ pub fn run() -> Result<(), String> {
         fast: modern,
         memory: modern && (worker || project_mode),
         json: project_mode,
+        script: false,
         output: (modern && !check).then(|| output.unwrap_or_else(|| "libguest.rlib".into())),
     };
     let explicit = source_platform.is_some() || l4;
@@ -311,6 +324,7 @@ pub struct Settings {
     pub fast: bool,
     pub memory: bool,
     pub json: bool,
+    pub script: bool,
     pub output: Option<PathBuf>,
 }
 
@@ -335,6 +349,60 @@ fn run_worker(settings: &Settings) -> io::Result<()> {
         writeln!(stdout, "{} {}", start.elapsed().as_micros(), module.len())?;
         stdout.write_all(&module)?;
         stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn run_script(path: &Path, check: bool) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let sdk = env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("cannot locate SDK")?
+        .to_owned();
+    let text = if path == Path::new("-") {
+        io::read_to_string(io::stdin().lock())
+    } else {
+        fs::read_to_string(path)
+    }
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    let settings = Settings {
+        sdk,
+        android_image: false,
+        script: true,
+        fast: true,
+        concurrent: false,
+        check,
+        memory: false,
+        json: false,
+        output: None,
+        libs: Default::default(),
+    };
+    let bytes = compile(
+        &settings,
+        input::source(input::script(&text), path.display().to_string()),
+    );
+    if check {
+        return Ok(());
+    }
+    if bytes.is_empty() || bytes.len() > 64 << 20 {
+        return Err("invalid script object size".into());
+    }
+    let mut host = Command::new(settings.sdk.join("web/host"))
+        .arg("--script")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start script host: {e}"))?;
+    let mut pipe = host.stdin.take().unwrap();
+    let sent = pipe
+        .write_all(&(bytes.len() as u32).to_le_bytes())
+        .and_then(|_| pipe.write_all(&bytes));
+    drop(pipe);
+    let status = host.wait().map_err(|e| e.to_string())?;
+    sent.map_err(|e| e.to_string())?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
     }
     Ok(())
 }

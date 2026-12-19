@@ -2,7 +2,7 @@
 pub const BUNDLE: &[u8; 8] = b"CRCGU001";
 // Format revision and target. Native object bytes follow the two 32-byte IDs
 // and an exact little-endian payload length. No addresses survive a reload.
-const MAGIC: &[u8; 8] = b"CRMA64\0\x01";
+const MAGIC: &[u8; 8] = b"CRMA64\0\x02";
 const HEADER: usize = MAGIC.len() + 32 + 32 + 8;
 
 /// The host identifies a whole compatible SDK (including compiler, target,

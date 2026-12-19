@@ -7,7 +7,7 @@ stock=Path('target/clif/alloc').resolve()
 rel=Path('lib/rustlib/aarch64-apple-darwin/lib')
 triple='aarch64-apple-darwin'
 cc=out/f'app/target/{triple}/release/crusty'
-rust=['rustc','+nightly-2026-11-25','--edition=2024','-O','-Cpanic=abort','-Coverflow-checks=yes']
+rust=['rustc','+nightly-2026-11-25','--edition=2024','-O','-Cpanic=unwind','-Coverflow-checks=yes']
 env=dict(PATH='/nonexistent',CLIF_OPT='1',TMIR_THREADS='1',TONIC_MOVES='1',TONIC_INLINE='150',TONIC_COPY_LIMIT='192')
 def host():
     h=Path('planes-svg/host.rs').read_text().split('    if std::env::args().nth')[0]

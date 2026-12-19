@@ -49,6 +49,6 @@ component! {
     }
 }
 
-pub extern "C" fn start() -> i32 {
+pub extern "C-unwind" fn start() -> i32 {
     web::run(jsx!(<Counter initial={0} />))
 }

@@ -28,12 +28,17 @@ int main(void) {
         void *image = bind_counter(data,len,resolve,&call);
         load = now()-t0;
         free(data);
+        if (!image) return 2;
 #else
     {
         call = start;
 #endif
         uint64_t t1=now();
+#ifdef LOAD
+        int result = run_guest(call);
+#else
         int result = call();
+#endif
         uint64_t first = now()-t1;
         printf("%d %llu %llu\n",result,load,first);
         fflush(stdout);

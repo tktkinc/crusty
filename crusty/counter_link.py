@@ -18,9 +18,11 @@ def runtime(work, web=False, extra_imports=()):
     source = Path("crusty/host.rs").read_bytes() + b"\nextern crate ui;\n"
     extra = []
     if web:
-        source += b"extern crate web;\n"
-        extra = ["--extern", f"web={work}/libweb.rmeta", "--extern", f"web={work}/libweb.rlib"]
-    sp.run(rust + native("speed") + extra + ["--crate-name=runtime", "--crate-type=staticlib",
+        source += b"extern crate web;\nextern crate executor;\nextern crate script;\n"
+        extra = ["--extern", f"script={work}/libscript.rmeta", "--extern", f"script={work}/libscript.rlib",
+                 "--extern", f"executor={out}/ui/libexecutor.rlib", "--extern", f"executor={out}/package/{rel}/libexecutor.rmeta",
+                 "--extern", f"web={work}/libweb.rmeta", "--extern", f"web={work}/libweb.rlib"]
+    sp.run(rust + native("speed") + extra + ["--cfg", "loaded", "--crate-name=runtime", "--crate-type=staticlib",
            "--extern", f"ui={out}/ui/libui.rlib",
            "--extern", f"ui={out}/package/{rel}/libui.rmeta",
            "-Aunused", "-o", archive, "-"], input=source, check=True)
@@ -41,7 +43,7 @@ def runtime(work, web=False, extra_imports=()):
         print("};", file=header)
     bridge = work / "libloader.dylib"
     install = ["-Clink-arg=-Wl,-install_name,@loader_path/libloader.dylib"] if web else []
-    sp.run(["rustc", toolchain, *install, "--edition", "2024", "-O", "-Cpanic=abort", "-Cstrip=symbols",
+    sp.run(["rustc", toolchain, *install, "--edition", "2024", "-O", "-Cpanic=unwind", "-Cstrip=symbols",
             "--crate-type=cdylib", "crusty/counter_loader.rs", *loader_flags(),
             "-o", bridge], check=True)
     host = work / "resident"
@@ -53,7 +55,7 @@ def runtime(work, web=False, extra_imports=()):
 def compile_guest(cwd, count):
     exe = out / "package/bin/crusty"
     src = Path("ui/fixtures/counter.rs").read_text()
-    src += '\npub extern "C" fn start() -> i32 { demo() }\n'
+    src += '\npub extern "C-unwind" fn start() -> i32 { demo() }\n'
     with sp.Popen([exe, "serve"], stdin=sp.PIPE, stdout=sp.PIPE, cwd=cwd,
                   env={"PATH": "/no-tools"}) as child:
         for i in range(count):
@@ -85,7 +87,7 @@ def run(work, rounds=15):
     sdk_version = sp.check_output(["xcrun", "--show-sdk-version"], text=True).strip()
     ld = sp.check_output(["xcrun","--find","ld"],text=True).strip()
     cmd = [ld,"-arch","arm64","-platform_version","macos","14.0",sdk_version,"-syslibroot",sdk,
-           "-dead_strip","-x",main,guest,archive,"-lSystem","-o",direct]
+           "-dead_strip","-x",main,guest,archive,bridge,"-lSystem","-o",direct]
     rows=[]
     def launch(path):
         return sp.Popen([path],stdin=sp.PIPE,stdout=sp.PIPE,cwd=empty,env={"PATH":"/no-tools"})

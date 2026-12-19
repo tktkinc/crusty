@@ -13,3 +13,4 @@ static const void *resolve(const char *name, size_t len) {
 }
 extern void *bind_counter(const void *, size_t, const void *(*)(const char *, size_t), Entry *);
 extern void release_counter(void *);
+extern int32_t run_guest(Entry);

@@ -152,7 +152,7 @@ def save(root, name, data):
 
 
 def cached(record, source, platform_id=PLATFORM):
-    return (len(record) > 80 and record[:72] == b"CRMA64\0\x01"+platform_id+source
+    return (len(record) > 80 and record[:72] == b"CRMA64\0\x02"+platform_id+source
             and int.from_bytes(record[72:80], "little") == len(record)-80)
 
 

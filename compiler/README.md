@@ -24,11 +24,25 @@ Use `crusty check PROJECT --platform android --l4` to check specifically named s
 
 Without `--l4`, only the platform variant and plain file are candidates. Platform names start with a lowercase ASCII letter and may contain lowercase letters and digits, up to 32 characters. Use ordinary module declarations such as `mod x;`. Directory compilation failures show the original filenames of the selected overrides beside the logical paths. An explicit file uses the supplied path and rejects a mismatched platform suffix when either flag is set. Source selection keeps the same compiler target and SDK, currently `aarch64-apple-darwin`.
 
-The build CLI outputs a native Rust library named guest. A trusted host links it with the matching runtime archives. The compiler targets Rust 2024 with no_std, unsafe code forbidden, aborting panics and overflow checks. File and stdin mode supply only that source. The SDK makes alloc, ui and executor available without explicit extern crate declarations. No unrestricted tonic_std catalog is installed. The Rust language checks and in-memory source loader do not provide process isolation.
+The build CLI outputs a native Rust library named guest. A trusted host links it with the matching runtime archives. The compiler targets Rust 2024 with no_std, unsafe code forbidden, panic unwinding and overflow checks. File and stdin mode supply only that source. The SDK makes alloc, ui and executor available without explicit extern crate declarations. No unrestricted tonic_std catalog is installed. The Rust language checks and in-memory source loader do not provide process isolation.
+
+## Scripts
+
+`bin/crusty run cases/script.rs` compiles a single file to an in-memory native object and passes it to the packaged host. Use `-` for stdin or `run --check` to skip code generation and execution. The script prelude imports `Vec`, `String`, `ToString`, `Box`, `vec!`, `format!`, `print!` and `println!`. The last expression prints with Rust's Debug formatting. A trailing semicolon discards it. Type inference works for locals and closures. Named functions still require Rust signatures.
+
+A resident host can send `{"op":"check","script":true}` or `{"op":"build","script":true}`. Supply the script as `app.rs` through the normal source callbacks. The compiler returns native bytes to the caller, who controls execution. Include script mode in the source identity when caching. The compiler wraps the source in `script::entry!{…}`, so diagnostic byte offsets and first-line columns include that prefix.
+
+## Guest panic recovery
+
+Apple Silicon builds include guest panic unwinding by default. Android ELF images retain the existing abort behavior and plain C entry point. Use the matching in-memory loader and unwind-capable SDK. The loader installs a process-lifetime [libunwind callback](https://github.com/llvm/llvm-project/blob/main/libunwind/src/libunwind_ext.h) and unregisters each image's ranges on drop. Keep the loader resident and keep mappings alive through all calls, callbacks, destructors and panic payloads. The private frame section requires this loader for recovery.
+
+The script and preview hosts catch guest panics at a `C-unwind` entry point, report the panic and return status 101. Older projects with `extern "C" fn start` need to change that declaration to `extern "C-unwind" fn start` and use the new SDK. A panic crossing plain C, a second panic during cleanup, or an explicit abort can still end the process. Recovery does not restore application state. Standalone no_std benchmark executables have no catch boundary.
+
+Run `python3 crusty/unwind_test.py` to verify destructor order across a precompiled LLVM library and repeated loads. Run `python3 crusty/script_test.py` to exercise scripts and a failing preview render followed by a successful edit.
 
 ## Packaging and testing
 
-`python3 crusty/release.py` creates a relocatable compiler archive and SHA-256 checksum under target/crusty. It unpacks to a temporary directory, checks a multi-file project, exercises diagnostics and runs native compilation with an empty tool search path. The compiler and its six metadata files travel together. The archive includes the [web preview](../web/README.md) host and scripts. Native host linking separately uses the pinned rustc and the matching LLVM archives from the same build. See [the release test](../crusty/release.py) and [the guest fixtures](../crusty/ui.py).
+`python3 crusty/release.py` creates a relocatable compiler archive and SHA-256 checksum under target/crusty. It unpacks to a temporary directory, checks a multi-file project, exercises diagnostics and runs native compilation with an empty tool search path. The compiler and its seven metadata files travel together. The archive includes the [web preview](../web/README.md) host and scripts. Native host linking separately uses the pinned rustc and the matching LLVM archives from the same build. See [the release test](../crusty/release.py) and [the guest fixtures](../crusty/ui.py).
 
 ## On-demand project service
 
@@ -101,7 +115,7 @@ For example, in this transcript the arrows show the direction relative to Crusty
 
 Reads follow Rust module declarations, including transitive modules. Both existing files and misses are cached. Include every changed, added or removed path in `invalidate` on the next check or build. With compiler source selection enabled, invalidate the original filename, including its suffix. Adding a previously absent variant invalidates that path’s cached miss. Use `"reset":true` to clear all source and existence entries if the changes are unknown. Both `invalidate` and `reset` apply only to the selected project. Rust `use` imports names from the modules or external libraries already declared. Declaring every SDK file in one index would make rustc read every file.
 
-The final JSON line includes the diagnostics described below. Protocol errors return `ok: false` and an `error` message. Always read exactly `object_bytes` raw bytes immediately after that line before reading any more JSON. Only successful builds return nonzero lengths. By default this is a single regenerated Mach-O object for aarch64-apple-darwin. Crusty uses no assembler or external linker. Checks reuse the last successful in-memory query snapshot. The compiler catches rustc's fatal diagnostic sentinel, discards incomplete writes before the next check and keeps the connection alive. Internal compiler bugs can still end the process. Guest panic behavior remains abort.
+The final JSON line includes the diagnostics described below. Protocol errors return `ok: false` and an `error` message. Always read exactly `object_bytes` raw bytes immediately after that line before reading any more JSON. Only successful builds return nonzero lengths. By default this is a single regenerated Mach-O object for aarch64-apple-darwin. Crusty uses no assembler or external linker. Checks reuse the last successful in-memory query snapshot. The compiler catches rustc's fatal diagnostic sentinel, discards incomplete writes before the next check and keeps the connection alive. Internal compiler bugs can still end the process.
 
 ### Precompiled libraries and the host
 
@@ -109,7 +123,7 @@ Pass `--extern dispatch=/trusted/libdispatch.rmeta` at startup. Repeat the flag 
 
 Run `python3 crusty/serve_test.py` for the [reference client](../crusty/serve_test.py). It first builds the LLVM [dispatch library](../cases/modules/dispatch.rs) and a trusted [host](../crusty/dispatch_host.rs). Then it runs Crusty and the prebuilt host in an empty directory with no tool search path. The app imports a typed inline wrapper and passes a literal string through to the precompiled function. The host resolves imports explicitly and calls the known `guest::start` ABI. It can load the same object again without the compiler.
 
-The [loader](../loader/src/lib.rs) is a separate host library for trusted matching objects on Apple Silicon macOS. It handles local branch calls, GOT loads, read-only constants and 64-bit symbol pointers in constant data, including Rust vtables. It ignores unwind tables. Mutable data, general archive linking and automatic runtime symbol discovery are outside this prototype.
+The [loader](../loader/src/lib.rs) is a separate host library for trusted matching objects on Apple Silicon macOS. It handles local branch calls, GOT loads, read-only constants and 64-bit symbol pointers in constant data, including Rust vtables. It registers the private Crusty unwind tables for mapped code. Mutable data, general archive linking and automatic runtime symbol discovery are outside this prototype.
 
 Run `python3 crusty/counter_link.py` to [compare linking and loading](../NOTES.md#native-counter-linking). Both paths run the same JSX counter, including state, click callbacks, reconciliation and unmount. The benchmark creates an explicit export table from the optimized SDK before compiling the app. The host loads a sequence of guest objects without a linker on the edit path. The separate static comparison invokes Apple's linker for each edit.
 

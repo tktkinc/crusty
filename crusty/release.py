@@ -8,12 +8,13 @@ import tempfile
 from concurrent_test import check_concurrent
 from multi_project_test import check_projects
 from project_test import check_project
+from script_test import check_scripts
 from verify import native, out, rel, rust, triple
 
 package = out / "package"
 artifacts = [Path("bin/crusty")] + [
     rel / f"lib{name}.rmeta"
-    for name in ("core", "alloc", "compiler_builtins", "ui", "executor", "web")
+    for name in ("core", "alloc", "compiler_builtins", "ui", "executor", "web", "script")
 ]
 
 
@@ -39,6 +40,7 @@ def smoke(tmp):
     sp.run([exe, "new", starter], check=True)
     run("check", starter)
     check_project(exe)
+    check_scripts(exe)
     check_projects(exe)
     check_concurrent(exe)
     check_concurrent(exe, cached=True)

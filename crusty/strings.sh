@@ -3,7 +3,7 @@
 # pinned stock sysroot for this test only. No platform dependency in the guest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-rust=(rustc +nightly-2026-11-25 --edition 2024 -O -Cpanic=abort)
+rust=(rustc +nightly-2026-11-25 --edition 2024 -O -Cpanic=unwind)
 root=$(mktemp -d "$PWD/target/crusty/strings.XXXXXX")
 lib=lib/rustlib/aarch64-apple-darwin/lib
 mkdir -p "$root/$lib"

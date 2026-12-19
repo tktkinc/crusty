@@ -12,7 +12,7 @@ def test(root):
     store = {}
     flags = units(16)
     source = Path("ui/fixtures/counter.rs").read_text()
-    source += '\n#[inline(never)] pub extern "C" fn start() -> i32 { demo() }\n'
+    source += '\n#[inline(never)] pub extern "C-unwind" fn start() -> i32 { demo() }\n'
     edited = source.replace("initial={1}", "initial={2}").replace("{ demo() }", "{ demo().wrapping_sub(1) }")
     with Worker(root, flags, store=store) as first:
         info, original = first.build(source, save=True)
@@ -40,7 +40,7 @@ def test(root):
         info, fresh = clean.build(edited)
         assert info["snapshot"] == "discarded" and not info["graph_loaded"]
     planes = app().decode() + """
-#[inline(never)] pub extern "C" fn start() -> i32 {
+#[inline(never)] pub extern "C-unwind" fn start() -> i32 {
     let mut app = App::new(Math{sin: |_|0., cos: |_|1., log: |_|0., exp: |_|1., sqrt: |_|0., atan2: |_,_|0., pow: |_,_|1.});
     let layers=scene::Layers{ready:[false;24],revealed:false,airports:vec![],home:None};
     let mut dom = scene::Dom::default();

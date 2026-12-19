@@ -88,8 +88,8 @@ Our size goal is **roughly the footprint of V8 and the TypeScript compiler combi
 | Minimal V8 host built from Tonic's V8 library | 38.92 MiB |
 | Tonic's Go-based TypeScript compiler | 14.87 MiB |
 | **V8 + TypeScript** | **53.80 MiB** |
-| Crusty compiler executable | 60.68 MiB |
-| **Crusty with bundled SDK metadata** | **73.45 MiB** |
+| Crusty compiler executable | 60.71 MiB |
+| **Crusty with bundled SDK metadata** | **73.51 MiB** |
 
 The [measurements](NOTES.md#size-and-error-recovery) exclude platform libraries and app code. Keeping Crusty warm through type errors costs space. On the counter, the median check after fixing an error fell from 47.4 to 5.8 ms.
 
@@ -109,6 +109,18 @@ Open http://127.0.0.1:5173/ and edit `app.rs`. Rust owns the UI state. A small b
 To try it on another device, run `./watch-tailscale.sh` from the repository root. It creates a [starter project](web/starter/app.rs) under `target/tally` if needed and prints the URL to open on your tailnet. To serve your own project, run `./watch-tailscale.sh ./tally 5173`. Stop with Ctrl-C.
 
 The [preview server](web/README.md) has no login. Anyone who can reach its port can see diagnostics and interact with the same app.
+
+## Run a script
+
+From the repository root, run a file or pipe in a few lines of Rust.
+
+```sh
+bin/crusty run cases/script.rs
+echo 'let double = |n| n * 2; double(21)' | bin/crusty run -
+bin/crusty run --check cases/script.rs
+```
+
+Scripts use the same native SDK as apps. Write top-level statements and let Rust infer local and closure types. The last expression prints automatically unless it ends in a semicolon. The [script and preview hosts](compiler/README.md#guest-panic-recovery) catch guest panics and report the failure.
 
 ## Embed the compiler
 

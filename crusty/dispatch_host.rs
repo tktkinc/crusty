@@ -15,7 +15,7 @@ fn main() {
     let entry = guest.symbol("guest::start").expect("missing guest::start");
     // SAFETY: this test's source fixes the ABI, argument and result types,
     // and the image and dispatcher outlive the calls.
-    let start: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(entry) };
+    let start: extern "C-unwind" fn(i64) -> i64 = unsafe { std::mem::transmute(entry) };
     for n in [-1, 0, 6, i64::MAX] {
         assert_eq!(start(n), n.wrapping_mul(7));
     }

@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let entry = image.symbol("guest::start").ok_or("missing guest entry")?;
     // SAFETY: only the companion test's trusted fixture has this ABI.
-    let start: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(entry) };
+    let start: extern "C-unwind" fn(i64) -> i64 = unsafe { std::mem::transmute(entry) };
     for n in [-1, 6, i64::MAX] {
         assert_eq!(start(n), n.wrapping_mul(7));
     }

@@ -1,5 +1,5 @@
 //! Small host-side loader for trusted, same-build macOS ARM64 guest objects.
-//! Only the caller can supply imports. No ambient symbol lookup.
+//! Only fixed unwind routines and host-supplied imports. No ambient symbol lookup.
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("The prototype loader targets macOS arm64");
 mod app_key;
@@ -13,13 +13,17 @@ unsafe extern "C" {
     fn sys_icache_invalidate(address: *mut libc::c_void, len: usize);
 }
 
+mod unwind;
+
 pub struct Image {
     base: NonNull<u8>,
     size: usize,
     exports: BTreeMap<String, usize>,
+    frames: Vec<unwind::Registration>,
 }
 impl Drop for Image {
     fn drop(&mut self) {
+        self.frames.clear();
         // SAFETY: Image uniquely owns this anonymous mapping.
         unsafe {
             libc::munmap(self.base.as_ptr().cast(), self.size);
@@ -83,14 +87,18 @@ impl Image {
         let page = page as usize;
         let code_size = code_len.next_multiple_of(page);
         let mut data_end = code_size;
-        for (object, _, _, constants) in &mut units {
+        let mut frames = Vec::new();
+        for (object, text, code_start, constants) in &mut units {
             for section in object.sections() {
-                if section.name()? == "__const" {
+                if matches!(section.name()?, "__const" | "__crusty_eh") {
                     if section.align() > page as u64 || section.size() > 64 << 20 {
                         return Err("unsupported constant data".into());
                     }
                     let start = data_end.next_multiple_of((section.align() as usize).max(1));
                     let data = section.data()?;
+                    if section.name()? == "__crusty_eh" {
+                        frames.push((*code_start, text.size() as usize, start, data.len()));
+                    }
                     data_end = start + data.len();
                     constants.insert(section.index().0, (section.address(), start, data));
                     continue;
@@ -129,6 +137,7 @@ impl Image {
             base: NonNull::new(addr.cast()).ok_or("null mapping")?,
             size,
             exports: BTreeMap::new(),
+            frames: Vec::new(),
         };
         let base = addr as usize;
         // Link by raw symbol name. Demangled names are only for host lookup.
@@ -191,7 +200,8 @@ impl Image {
                     base + pos
                 } else if sym.is_undefined() {
                     let name = sym.name()?.strip_prefix('_').ok_or("invalid import")?;
-                    resolve(name)
+                    unwind::runtime_symbol(name)
+                        .or_else(|| resolve(name))
                         .filter(|p| !p.is_null())
                         .ok_or_else(|| format!("unresolved import {name}"))?
                         as usize
@@ -304,6 +314,12 @@ impl Image {
                 return Err(std::io::Error::last_os_error().into());
             }
             sys_icache_invalidate(addr, code_len);
+        }
+        for (code, len, offset, size) in frames {
+            // SAFETY: The ranges belong to this trusted image, are now immutable,
+            // and Drop unregisters them before unmapping the backing pages.
+            let registration = unsafe { unwind::register(base + code, len, base + offset, size)? };
+            image.frames.push(registration);
         }
         Ok(image)
     }

@@ -78,11 +78,9 @@ with tempfile.TemporaryDirectory() as tmp:
         (folder / "unused.rs").write_bytes(b"\xff")
 
     android = project / "app.android.rs"
-    android_l4 = project / "app.android.l4.rs"
-    shared_l4 = project / "app.l4.rs"
+    (project / "app.android.l4.rs").write_bytes(b"\xff")
+    (project / "app.l4.rs").write_bytes(b"\xff")
     android.write_text(src.replace("Tally", "Android"))
-    android_l4.write_text(src.replace("Tally", "Android L4"))
-    shared_l4.write_text(src.replace("Tally", "Shared L4"))
 
     def assert_label(stream, label):
         update = event(stream)
@@ -108,27 +106,23 @@ with tempfile.TemporaryDirectory() as tmp:
         raise TimeoutError("preview did not save its native artifact")
 
     default_header = native_header()
-    with watch(project, "--platform", "android", "--l4") as (url, _), \
+    with watch(project, "--platform", "android") as (url, _), \
          urlopen(url+"events", timeout=12) as stream:
-        assert_label(stream, "Android L4")
-        first_header = wait_for_native(default_header)
-        android_l4.unlink()
         assert_label(stream, "Android")
-        previous = wait_for_native(first_header)
+        first_header = wait_for_native(default_header)
+        app.write_text(src.replace("Tally", "Shared"))
         android.unlink()
-        assert_label(stream, "Shared L4")
-        l4_header = wait_for_native(previous)
+        assert_label(stream, "Shared")
+        android_header = wait_for_native(first_header)
 
-    app.write_text(shared_l4.read_text())
-    with watch(project, "--platform", "android") as (url, logs), \
-         urlopen(url+"events", timeout=12) as stream:
-        assert_label(stream, "Shared L4")
-        ordinary_header = wait_for_native(l4_header)
-    assert ordinary_header[8:40] != l4_header[8:40]
-    assert ordinary_header[40:] == l4_header[40:]
+    foreign.unlink()
+    with watch(project) as (url, logs), urlopen(url+"events", timeout=12) as stream:
+        assert_label(stream, "Shared")
+        macos_header = wait_for_native(android_header)
+    assert macos_header[8:40] != android_header[8:40]
+    assert macos_header[40:] == android_header[40:]
     assert not any("native cache hit" in line for line in logs), logs
-    with watch(project, "--platform", "android") as (url, logs), \
-         urlopen(url+"events", timeout=12) as stream:
-        assert_label(stream, "Shared L4")
+    with watch(project) as (url, logs), urlopen(url+"events", timeout=12) as stream:
+        assert_label(stream, "Shared")
     assert any("native cache hit" in line for line in logs), logs
     print("Platform entry selection, removal fallback and cache isolation passed.")

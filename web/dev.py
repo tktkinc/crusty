@@ -64,8 +64,8 @@ def new(root):
     print(f"  cd {root}\n  ./crusty watch")
 
 
-def sources(root, platform="macos", l4=False):
-    suffixes = (f".{platform}.l4", f".{platform}", ".l4", "") if l4 else (f".{platform}", "")
+def sources(root, platform="macos"):
+    suffixes = (f".{platform}", "")
     priorities = {suffix: rank for rank, suffix in enumerate(suffixes)}
     selected = {}
     for folder, dirs, names in os.walk(root):
@@ -87,12 +87,12 @@ def sources(root, platform="macos", l4=False):
     return {name: path for name, (_, path) in selected.items()}
 
 
-def preview_platform_id(platform, l4):
+def preview_platform_id(platform):
     # The watch adapter sends resolved logical paths to the compiler service.
     # Bind its persistent artifacts to the source selection as well as the SDK.
-    if platform == "macos" and not l4:
+    if platform == "macos":
         return PLATFORM
-    mode = f"{platform}\0{int(l4)}".encode("ascii")
+    mode = platform.encode("ascii")
     return hashlib.sha256(b"crusty/watch/source-selection/v1\0" + PLATFORM + mode).digest()
 
 
@@ -443,10 +443,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def watch(project, addr, port, platform="macos", l4=False):
+def watch(project, addr, port, platform="macos"):
+    if platform == "l4" or not re.fullmatch(r"[a-z][a-z0-9]{0,31}", platform):
+        raise ValueError("expected a lowercase platform name with optional digits")
     log("crusty watch", datetime.fromtimestamp(int(sys.argv[1]) / 1e9))
     root = project.resolve()
-    if not root.is_dir() or "app.rs" not in sources(root, platform, l4):
+    if not root.is_dir() or "app.rs" not in sources(root, platform):
         raise ValueError(f"missing app.rs in {root}")
     if (root/".crusty").is_symlink():
         raise ValueError("expected a local .crusty directory")
@@ -462,7 +464,7 @@ def watch(project, addr, port, platform="macos", l4=False):
     server.preview = preview = Preview()
     threading.Thread(target=server.serve_forever,daemon=True).start()
     log(f"Watching {root}  ·  http://{addr}{suffix}/")
-    platform_id = preview_platform_id(platform, l4)
+    platform_id = preview_platform_id(platform)
     compiler = None
     seen = css = None
     files = {}
@@ -478,14 +480,14 @@ def watch(project, addr, port, platform="macos", l4=False):
                         preview.send(css=True)
                     log("stylesheet updated")
                 css = stamp
-                paths = sources(root, platform, l4)
+                paths = sources(root, platform)
                 sig = signature(paths)
                 if seen != sig:
                     checkpoint = None
                     started = START if first else time.monotonic()
                     if not first:
                         time.sleep(.015)
-                        paths = sources(root, platform, l4)
+                        paths = sources(root, platform)
                         sig = signature(paths)
                     seen = sig
                     updated = {name:path.read_text() for name,path in paths.items()}
@@ -542,7 +544,6 @@ def main():
     serve.add_argument("--port",type=int,default=5173)
     serve.add_argument("--platform", default="macos", metavar="NAME",
                        help="select source variants (default macos)")
-    serve.add_argument("--l4", action="store_true", help="include L4 source variants")
     args=parser.parse_args(sys.argv[2:])
     if args.cmd=="new":
         new(args.directory)
@@ -551,7 +552,7 @@ def main():
             parser.error("port must be between 0 and 65535")
         if not re.fullmatch(r"[a-z][a-z0-9]{0,31}", args.platform):
             parser.error("--platform expects a lowercase platform name with optional digits")
-        watch(args.directory, args.addr, args.port, args.platform, args.l4)
+        watch(args.directory, args.addr, args.port, args.platform)
 
 
 if __name__ == "__main__":

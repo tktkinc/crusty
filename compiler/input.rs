@@ -46,7 +46,8 @@ pub fn source(input: String, name: String) -> Project {
 pub type Origins = BTreeMap<PathBuf, PathBuf>;
 
 pub fn valid_platform(name: &str) -> bool {
-    name.len() <= 32
+    name != "l4"
+        && name.len() <= 32
         && name.starts_with(|ch: char| ch.is_ascii_lowercase())
         && name
             .bytes()
@@ -59,19 +60,10 @@ pub struct Selection {
 }
 
 impl Selection {
-    pub fn new(platform: &str, l4: bool) -> Self {
-        let platform_suffix = format!(".{platform}");
-        let suffixes = if l4 {
-            vec![
-                format!("{platform_suffix}.l4"),
-                platform_suffix,
-                ".l4".into(),
-                String::new(),
-            ]
-        } else {
-            vec![platform_suffix, String::new()]
-        };
-        Self { suffixes }
+    pub fn new(platform: &str) -> Self {
+        Self {
+            suffixes: vec![format!(".{platform}"), String::new()],
+        }
     }
 
     pub fn cache_id(&self, sdk: [u8; 32]) -> [u8; 32] {

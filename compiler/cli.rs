@@ -21,7 +21,7 @@ const HELP: &str = "Crusty — Rust 2024 app compiler
   crusty check --worker                Recheck framed stdin edits in memory
   crusty SDK [--check] [--worker]      Low-level stdin driver with explicit SDK
 
-  --platform NAME [--l4]             Select source variants for check, build or serve
+  --platform NAME             Select source variants for check, build or serve
 
 The SDK is resolved relative to this executable. The host links native archives.";
 
@@ -86,7 +86,6 @@ pub fn run() -> Result<(), String> {
     let mut platform = None;
     let mut jobs = None;
     let mut source_platform = None;
-    let mut l4 = false;
     let mut worker = false;
     let mut project_mode = serve;
     let mut source = None;
@@ -147,7 +146,6 @@ pub fn run() -> Result<(), String> {
                         )?,
                 );
             }
-            Some("--l4") if modern && !l4 => l4 = true,
             Some("--extern") if modern => {
                 let arg = args
                     .next()
@@ -227,13 +225,13 @@ pub fn run() -> Result<(), String> {
         script: false,
         output: (modern && !check).then(|| output.unwrap_or_else(|| "libguest.rlib".into())),
     };
-    let explicit = source_platform.is_some() || l4;
+    let explicit = source_platform.is_some();
     let selected_platform = source_platform.as_deref().unwrap_or(if android_image {
         "android"
     } else {
         env::consts::OS
     });
-    let selection = input::Selection::new(selected_platform, l4);
+    let selection = input::Selection::new(selected_platform);
     if project_mode {
         if worker || source.is_some() {
             return Err("project mode accepts only JSON lines on stdin".into());
@@ -260,13 +258,17 @@ pub fn run() -> Result<(), String> {
             input::directory(&p, &selection).map_err(|e| format!("{}: {e}", p.display()))?
         }
         Some(p) if p != Path::new("-") => {
-            if explicit
-                && let Some(stem) = p.file_stem().and_then(|stem| stem.to_str())
-                && let Some((_, suffix)) = stem.strip_suffix(".l4").unwrap_or(stem).rsplit_once('.')
-                && input::valid_platform(suffix)
-                && suffix != selected_platform
-            {
-                return Err(format!("{} is for platform {suffix}", p.display()));
+            if let Some(stem) = p.file_stem().and_then(|stem| stem.to_str()) {
+                if stem.ends_with(".l4") {
+                    return Err(format!("{} uses a retired source profile suffix", p.display()));
+                }
+                if (explicit || android_image)
+                    && let Some((_, suffix)) = stem.rsplit_once('.')
+                    && input::valid_platform(suffix)
+                    && suffix != selected_platform
+                {
+                    return Err(format!("{} is for platform {suffix}", p.display()));
+                }
             }
             let src = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             if let Some(dest) = &settings.output {

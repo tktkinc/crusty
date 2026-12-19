@@ -75,7 +75,7 @@ Shared code always calls ChatWindow with the same props. Resolve its implementat
 
 Check all supported targets when developing the app. Compile only the selected target on device. Cache generated code per device using the selected sources, compiler and SDK versions, target features and policy. A change confined to a macOS implementation should leave the Android cache valid.
 
-The directory compiler and watch accept `--platform NAME` and default to macOS source files. With `--l4`, they select the platform L4 variant first, followed by the platform variant, shared L4 variant and shared source. The flags select sources for the installed compiler target and preview host. The Planes and dashboard fixtures simulate UI work for compiler tests.
+The directory compiler and watch accept `--platform NAME` and default to macOS source files. They select the requested platform variant before the shared source. The option selects sources for the installed compiler target and preview host. The Planes and dashboard fixtures simulate UI work for compiler tests.
 
 ## Size and error recovery
 

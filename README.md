@@ -145,7 +145,7 @@ compiler or omit it to build the compiler executable for ARM64 Android.
 ```sh
 compiler/build-android.sh --host "$NDK" target/android
 compiler/build-android.sh "$NDK" target/android
-target/android/host-sdk/bin/crusty android-image --l4 app.rs -o app.o
+target/android/host-sdk/bin/crusty android-image app.rs -o app.o
 ```
 
 The Android package is in `target/android/sdk`. It includes an API 28
@@ -154,7 +154,7 @@ metadata under `lib/rustlib/aarch64-linux-android/lib`. If the executable
 and SDK live separately on the device, pass `--sysroot` explicitly.
 
 ```sh
-/path/to/crusty android-image --sysroot /path/to/sdk --l4 app.rs -o app.o
+/path/to/crusty android-image --sysroot /path/to/sdk app.rs -o app.o
 ```
 
 The `android-image` command uses the safe, `no_std` Rust frontend and

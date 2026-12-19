@@ -15,14 +15,7 @@ echo 'pub fn view() -> ui::Element { ui::Element::empty() }' | bin/crusty check 
 
 Supply a directory instead of a file for a multi-file app. The entry point is app.rs. The driver collects Rust modules into an in-memory source map under /app. It skips symlinks inside the directory, hidden entries and `target`. Directory inputs and pushed projects default to the compiler's host platform, currently macOS.
 
-Use `crusty check PROJECT --platform android --l4` to check specifically named source variants. For each logical `x.rs`, including `app.rs` and nested `mod.rs`, `--l4` uses the first existing file in this order.
-
-1. `x.<platform>.l4.rs`
-2. `x.<platform>.rs`
-3. `x.l4.rs`
-4. `x.rs`
-
-Without `--l4`, only the platform variant and plain file are candidates. Platform names start with a lowercase ASCII letter and may contain lowercase letters and digits, up to 32 characters. Use ordinary module declarations such as `mod x;`. Directory compilation failures show the original filenames of the selected overrides beside the logical paths. An explicit file uses the supplied path and rejects a mismatched platform suffix when either flag is set. Source selection keeps the same compiler target and SDK, currently `aarch64-apple-darwin`.
+Use `crusty check PROJECT --platform android` to select Android source variants. For every logical Rust file, including `app.rs` and nested `mod.rs`, Crusty tries `x.android.rs` before `x.rs`. Platform names start with a lowercase ASCII letter and may contain lowercase letters and digits, up to 32 characters. Use ordinary module declarations such as `mod x;`. Directory compilation failures show the selected original filenames beside their logical paths. An explicit file uses the supplied path and rejects a mismatched platform suffix when a platform was requested. Source selection keeps the existing compiler target and SDK.
 
 The build CLI outputs a native Rust library named guest. A trusted host links it with the matching runtime archives. The compiler targets Rust 2024 with no_std, unsafe code forbidden, panic unwinding and overflow checks. File and stdin mode supply only that source. The SDK makes alloc, ui and executor available without explicit extern crate declarations. No unrestricted tonic_std catalog is installed. The Rust language checks and in-memory source loader do not provide process isolation.
 
@@ -50,7 +43,7 @@ Run one `bin/crusty serve` process for all projects with the same target, immuta
 
 The default protocol is serial (`--jobs 1`). Send one JSON line with `{"op":"check"}` or `{"op":"build"}`. Crusty sends a line such as `{"read":"app.rs"}` when it needs a logical source path. Reply with a JSON string containing the UTF-8 source or the JSON value `null` for an absent path. Repeat until a response with `ok` arrives. Each input line is limited to 64 MiB. Close stdin to end the session.
 
-With no source selection flags, the caller continues to resolve suffixes and supply logical files. With `--platform NAME` or `--l4`, supply the original source filenames. For each requested logical path, Crusty sends `read` callbacks for candidates in priority order and stops at the first content reply. For example, `serve --platform android --l4` probes `app.android.l4.rs`, `app.android.rs`, `app.l4.rs` and `app.rs` in that order. Diagnostics still identify logical paths under `/app`.
+With no source selection flags, the caller continues to resolve suffixes and supply logical files. With `--platform NAME`, supply the original source filenames. For each requested logical path, Crusty sends `read` callbacks for candidates in priority order and stops at the first content reply. For example, `serve --platform android` probes `app.android.rs` and `app.rs` in that order. Diagnostics still identify logical paths under `/app`.
 
 ### Switching projects
 
@@ -173,7 +166,7 @@ The snapshot groups the dependency graph, serialized queries and work product in
 
 ## In-memory project checks
 
-Start `bin/crusty check --project` once per app and target. The same `--platform` and `--l4` options select among the original filenames pushed to the project. Write one JSON object per line to stdin and read one JSON response per line from stdout, in order. The first request supplies the project. Subsequent requests contain only edits. An empty object rechecks the current project. Close stdin to forget it.
+Start `bin/crusty check --project` once per app and target. The same `--platform` option selects among the original filenames pushed to the project. Write one JSON object per line to stdin and read one JSON response per line from stdout, in order. The first request supplies the project. Subsequent requests contain only edits. An empty object rechecks the current project. Close stdin to forget it.
 
 ```jsonl
 {"app.rs":"mod label; pub fn view() -> i32 { label::count() }","label.rs":"pub fn count() -> i32 { 1 }"}

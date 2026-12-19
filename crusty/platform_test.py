@@ -1,11 +1,12 @@
 """Check platform-specific sources through directory, push and pull modes."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-EXE = (Path(__file__).resolve().parents[1] / "target/crusty/package/bin/crusty")
-FLAGS = ["--platform", "android", "--l4"]
+EXE = Path(os.environ.get("CRUSTY_TEST_EXE", Path(__file__).resolve().parents[1] / "target/crusty/package/bin/crusty"))
+FLAGS = ["--platform", "android"]
 GOOD = "pub fn value() -> u32 { 1 }"
 BAD = "pub fn value() -> u32 { false }"
 ROOT = "mod port; pub fn value() -> u32 { port::value() }"
@@ -14,12 +15,13 @@ ROOT = "mod port; pub fn value() -> u32 { port::value() }"
 def directory(root):
     files = {
         "app.rs": 'compile_error!("wrong entry");',
-        "app.android.l4.rs": ROOT,
+        "app.android.rs": ROOT,
+        "app.android.l4.rs": BAD,
         "port/mod.rs": BAD,
         "port/mod.l4.rs": BAD,
-        "port/mod.android.rs": BAD,
-        "port/mod.android.l4.rs": GOOD,
-        "port/mod.macos.l4.rs": BAD,
+        "port/mod.android.rs": GOOD,
+        "port/mod.android.l4.rs": BAD,
+        "port/mod.macos.rs": BAD,
     }
     (root / "port").mkdir()
     for name, text in files.items():
@@ -28,31 +30,41 @@ def directory(root):
     archive = root / "guest.rlib"
     subprocess.run([EXE, "build", root, *FLAGS, "-o", archive], check=True, timeout=20)
     assert archive.read_bytes().startswith(b"!<arch>\n")
-    (root / "port/mod.android.l4.rs").unlink()
+    (root / "port/mod.android.rs").write_text(BAD)
     failed = subprocess.run(
         [EXE, "check", root, *FLAGS], text=True, capture_output=True, timeout=20
     )
     assert failed.returncode != 0 and "port/mod.android.rs" in failed.stderr, failed
-    for invalid in ("../android", "Android", "android.l4"):
+    (root / "port/mod.android.rs").unlink()
+    (root / "port/mod.rs").write_text(GOOD)
+    subprocess.run([EXE, "check", root, *FLAGS], check=True, timeout=20)
+    for invalid in ("../android", "Android", "android.l4", "l4"):
         rejected = subprocess.run(
             [EXE, "check", root, "--platform", invalid], text=True,
             capture_output=True, timeout=20,
         )
         assert rejected.returncode != 0 and "--platform expects" in rejected.stderr, rejected
     foreign = subprocess.run(
-        [EXE, "check", root / "port/mod.macos.l4.rs", *FLAGS],
+        [EXE, "check", root / "port/mod.macos.rs", *FLAGS],
         text=True, capture_output=True, timeout=20,
     )
     assert foreign.returncode != 0 and "for platform macos" in foreign.stderr, foreign
+    retired = subprocess.run(
+        [EXE, "check", root / "app.android.l4.rs"], text=True, capture_output=True, timeout=20
+    )
+    assert retired.returncode != 0 and "retired source profile" in retired.stderr, retired
+    removed_flag = subprocess.run(
+        [EXE, "check", root, "--l4"], text=True, capture_output=True, timeout=20
+    )
+    assert removed_flag.returncode != 0 and "unexpected argument --l4" in removed_flag.stderr
 
 
 def push():
     edits = [
         {"app.rs": ROOT, "port.rs": GOOD, "port.l4.rs": BAD,
          "port.android.rs": GOOD, "port.android.l4.rs": BAD},
-        {"port.android.l4.rs": None},
+        {"port.android.rs": BAD},
         {"port.android.rs": None},
-        {"port.l4.rs": None},
     ]
     result = subprocess.run(
         [EXE, "check", "--project", *FLAGS],
@@ -60,7 +72,7 @@ def push():
         text=True, capture_output=True, check=True, timeout=20,
     )
     assert [json.loads(line)["ok"] for line in result.stdout.splitlines()] == [
-        False, True, False, True
+        True, False, True
     ], result
 
 
@@ -108,15 +120,16 @@ def pull():
     def warm(child):
         reply, reads = exchange(child, persist=True)
         assert reply["ok"] and reply["snapshot"] == "missing", reply
-        assert reads[:4] == ["app.android.l4.rs", "app.android.rs", "app.l4.rs", "app.rs"], reads
+        assert reads[:2] == ["app.android.rs", "app.rs"], reads
+        assert not any(name.endswith(".l4.rs") for name in reads), reads
         assert "port.macos.rs" not in reads
         assert not exchange(child)[1]
-        files["port.android.l4.rs"] = BAD
-        reply, reads = exchange(child, invalidate=["port.android.l4.rs"])
-        assert not reply["ok"] and reads == ["port.android.l4.rs"], (reply, reads)
-        del files["port.android.l4.rs"]
-        reply, reads = exchange(child, invalidate=["port.android.l4.rs"])
-        assert reply["ok"] and reads == ["port.android.l4.rs"], (reply, reads)
+        files["port.android.rs"] = BAD
+        reply, reads = exchange(child, invalidate=["port.android.rs"])
+        assert not reply["ok"] and reads == ["port.android.rs"], (reply, reads)
+        del files["port.android.rs"]
+        reply, reads = exchange(child, invalidate=["port.android.rs"])
+        assert reply["ok"] and reads == ["port.android.rs"], (reply, reads)
 
     def expects(snapshot, ok):
         def test(child):
@@ -126,7 +139,7 @@ def pull():
 
     serve(FLAGS, warm)
     serve(FLAGS, expects("restored", True))
-    serve(["--platform", "macos", "--l4"], expects("discarded", False))
+    serve(["--platform", "macos"], expects("discarded", False))
     serve([], expects("discarded", True))
 
 
